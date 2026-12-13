@@ -1,0 +1,13 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.adityawirawan002/loopguard",
+  "description": "Pendle PT fixed-yield, leveraged loop APR, and DeFi utilization risk radar API & MCP.",
+  "version": "1.0.0",
+  "websiteUrl": "https://yield.monis.dpdns.org",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://yield.monis.dpdns.org/mcp"
+    }
+  ]
+}

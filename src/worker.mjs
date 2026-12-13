@@ -1,0 +1,3042 @@
+/**
+ * LoopGuard — Pendle PT Fixed-Yield & Multi-Chain DeFi Lending Loop / Risk Radar
+ * Zero-runtime-dependency Cloudflare Worker.
+ *
+ * Data: 100% public, read-only Pendle v2 API (Ethereum, Base, Arbitrum) +
+ * Morpho Blue GraphQL API (live borrow APY, LLTV, and utilization rates).
+ * Billing: self-verifying on-chain USDC passes (Base + Solana) — $9/7d, $25/30d.
+ * Auth: stateless HMAC-SHA256 bearer keys (`loop_...`).
+ *
+ * This file is inlined by scripts/build.mjs. The only build marker is the
+ * PAGE_HTML assignment below.
+ */
+
+const VERSION = "1.0.0";
+const SERVICE = "loopguard";
+const BASE_URL = "https://yield.monis.dpdns.org";
+const USER_AGENT = `LoopGuard/1.0 (+${BASE_URL})`;
+const KEY_PREFIX = "loop_";
+
+export const CHAINS = {
+  ethereum: {
+    id: "ethereum",
+    chainId: 1,
+    label: "Ethereum",
+    shortLabel: "ETH",
+    pendleUrl: "https://api-v2.pendle.finance/core/v1/1/markets/active",
+    appUrl: "https://app.pendle.finance/trade/markets"
+  },
+  base: {
+    id: "base",
+    chainId: 8453,
+    label: "Base",
+    shortLabel: "BASE",
+    pendleUrl: "https://api-v2.pendle.finance/core/v1/8453/markets/active",
+    appUrl: "https://app.pendle.finance/trade/markets"
+  },
+  arbitrum: {
+    id: "arbitrum",
+    chainId: 42161,
+    label: "Arbitrum",
+    shortLabel: "ARB",
+    pendleUrl: "https://api-v2.pendle.finance/core/v1/42161/markets/active",
+    appUrl: "https://app.pendle.finance/trade/markets"
+  }
+};
+
+const CHAIN_BY_ID = new Map(Object.values(CHAINS).map((c) => [c.chainId, c]));
+
+const MORPHO_GRAPHQL_URL = "https://blue-api.morpho.org/graphql";
+
+const MORPHO_COMBINED_QUERY = `query LoopGuardMarkets {
+  top: markets(
+    first: 80
+    orderBy: SupplyAssetsUsd
+    orderDirection: Desc
+    where: { chainId_in: [1, 8453, 42161], listed: true }
+  ) {
+    items {
+      uniqueKey: marketId
+      lltv
+      morphoBlue { chain { id network } }
+      loanAsset { symbol address decimals }
+      collateralAsset { symbol address decimals }
+      state {
+        borrowApy
+        netBorrowApy
+        supplyApy
+        utilization
+        supplyAssetsUsd
+        borrowAssetsUsd
+        liquidityAssetsUsd
+      }
+    }
+  }
+  arb: markets(
+    first: 25
+    orderBy: SupplyAssetsUsd
+    orderDirection: Desc
+    where: { chainId_in: [42161], listed: true }
+  ) {
+    items {
+      uniqueKey: marketId
+      lltv
+      morphoBlue { chain { id network } }
+      loanAsset { symbol address decimals }
+      collateralAsset { symbol address decimals }
+      state {
+        borrowApy
+        netBorrowApy
+        supplyApy
+        utilization
+        supplyAssetsUsd
+        borrowAssetsUsd
+        liquidityAssetsUsd
+      }
+    }
+  }
+  pt: markets(
+    first: 60
+    orderBy: SupplyAssetsUsd
+    orderDirection: Desc
+    where: { chainId_in: [1, 8453, 42161], listed: true, search: "PT-" }
+  ) {
+    items {
+      uniqueKey: marketId
+      lltv
+      morphoBlue { chain { id network } }
+      loanAsset { symbol address decimals }
+      collateralAsset { symbol address decimals }
+      state {
+        borrowApy
+        netBorrowApy
+        supplyApy
+        utilization
+        supplyAssetsUsd
+        borrowAssetsUsd
+        liquidityAssetsUsd
+      }
+    }
+  }
+}`;
+
+const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+const PAY_BASE = "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C";
+const USDC_SOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const PAY_SOL = "AWLoj1kvKdq5BGWVa4BVhUyyp7RUpwYDBS6sfUdHa8DA";
+
+const BASE_RPCS = [
+  "https://base.publicnode.com",
+  "https://mainnet.base.org",
+  "https://base.llamarpc.com"
+];
+const SOL_RPCS = [
+  "https://solana-rpc.publicnode.com",
+  "https://solana.api.pocket.network"
+];
+
+const TRANSFER_TOPIC =
+  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const USDC_DECIMALS = 6;
+const MIN_PASS_RAW = 9_000_000n; // 9 USDC
+const PRO_RAW = 25_000_000n; // 25 USDC
+const PASS_DAYS = 7;
+const PRO_DAYS = 30;
+const TX_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
+const DEFAULT_MIN_LIQUIDITY_USD = 100_000;
+const UTILIZATION_WATCH_PCT = 80;
+const UTILIZATION_DANGER_PCT = 88;
+const MATURITY_SOON_DAYS = 14;
+const MAX_SANE_APY_PCT = 500;
+
+const PLANS = [
+  {
+    id: "pass7",
+    name: "7-Day Pass",
+    priceUsd: 9,
+    days: PASS_DAYS,
+    raw: "9000000",
+    blurb: "Top 100 Pendle PT loops, full Morpho risk matrix, CSV export, Pro MCP, and 5-min Discord/Telegram alerts for 7 days."
+  },
+  {
+    id: "pro30",
+    name: "Pro 30",
+    priceUsd: 25,
+    days: PRO_DAYS,
+    raw: "25000000",
+    blurb: "Full 30-day DeFi yield & utilization risk desk with real-time 5-minute loop alerts. Best value."
+  }
+];
+
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
+  "access-control-allow-headers": "content-type,authorization,mcp-protocol-version",
+  "access-control-max-age": "86400"
+};
+
+const HTML_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "public, max-age=60",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "DENY",
+  "content-security-policy":
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+};
+
+/* ------------------------------------------------------------------ */
+/* Small utilities                                                     */
+/* ------------------------------------------------------------------ */
+
+function nowSec() {
+  return Math.floor(Date.now() / 1000);
+}
+
+function clamp(n, min, max) {
+  return Math.min(max, Math.max(min, n));
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function toNum(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function formatUsd(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function formatPct(n) {
+  const v = Number(n || 0);
+  return `${v.toFixed(2)}%`;
+}
+
+function formatSignedPct(n) {
+  const v = Number(n || 0);
+  const sign = v > 0 ? "+" : "";
+  return `${sign}${v.toFixed(2)}%`;
+}
+
+function formatUsdcRaw(raw) {
+  return (Number(raw) / 10 ** USDC_DECIMALS).toFixed(2);
+}
+
+function b64urlEncode(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = "";
+  for (let i = 0; i < arr.length; i += 1) binary += String.fromCharCode(arr[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64urlDecode(text) {
+  const pad = text.length % 4 ? "=".repeat(4 - (text.length % 4)) : "";
+  const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function timingSafeEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+async function hmacSha256(secret, message) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return new Uint8Array(signature);
+}
+
+async function sha256Hex(message) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/* ------------------------------------------------------------------ */
+/* KV abstraction with local in-memory fallback                        */
+/* ------------------------------------------------------------------ */
+
+const memoryKv = new Map();
+
+export function __resetMemoryStore() {
+  memoryKv.clear();
+}
+
+function isKvBound(env) {
+  return Boolean(env && env.LOOPGUARD_KV && typeof env.LOOPGUARD_KV.get === "function");
+}
+
+function storageMode(env) {
+  return isKvBound(env) ? "kv" : "memory";
+}
+
+function memGet(key) {
+  const entry = memoryKv.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt && entry.expiresAt <= Date.now()) {
+    memoryKv.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function memPut(key, value, expirationTtl) {
+  const expiresAt =
+    Number.isFinite(expirationTtl) && expirationTtl > 0
+      ? Date.now() + expirationTtl * 1000
+      : null;
+  memoryKv.set(key, { value: String(value), expiresAt });
+}
+
+async function kvGet(env, key) {
+  if (isKvBound(env)) {
+    return env.LOOPGUARD_KV.get(key);
+  }
+  return memGet(key);
+}
+
+async function kvPut(env, key, value, options = {}) {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  if (isKvBound(env)) {
+    const opts = {};
+    if (Number.isFinite(options.expirationTtl) && options.expirationTtl > 0) {
+      opts.expirationTtl = Math.max(60, Math.floor(options.expirationTtl));
+    }
+    await env.LOOPGUARD_KV.put(key, serialized, opts);
+    return;
+  }
+  memPut(key, serialized, options.expirationTtl);
+}
+
+async function kvDelete(env, key) {
+  if (isKvBound(env)) {
+    if (typeof env.LOOPGUARD_KV.delete === "function") {
+      await env.LOOPGUARD_KV.delete(key);
+    }
+    return;
+  }
+  memoryKv.delete(key);
+}
+
+async function kvListKeys(env, prefix) {
+  if (isKvBound(env) && typeof env.LOOPGUARD_KV.list === "function") {
+    const names = [];
+    let cursor;
+    let guard = 0;
+    do {
+      const page = await env.LOOPGUARD_KV.list(cursor ? { prefix, cursor } : { prefix });
+      for (const k of Array.isArray(page?.keys) ? page.keys : []) {
+        if (k?.name) names.push(k.name);
+      }
+      cursor = page?.list_complete ? null : page?.cursor || null;
+      guard += 1;
+    } while (cursor && guard < 50);
+    return names;
+  }
+  const names = [];
+  const nowMs = Date.now();
+  for (const [key, entry] of memoryKv.entries()) {
+    if (entry.expiresAt && entry.expiresAt <= nowMs) {
+      memoryKv.delete(key);
+      continue;
+    }
+    if (key.startsWith(prefix)) names.push(key);
+  }
+  return names;
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+function jsonResponse(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      ...CORS,
+      ...extraHeaders
+    }
+  });
+}
+
+function textResponse(body, contentType, status = 200, extraHeaders = {}) {
+  return new Response(body, {
+    status,
+    headers: {
+      "content-type": `${contentType}; charset=utf-8`,
+      "x-content-type-options": "nosniff",
+      ...CORS,
+      ...extraHeaders
+    }
+  });
+}
+
+function errorResponse(status, code, message, details) {
+  const body = { ok: false, error: code, message };
+  if (details !== undefined) body.details = details;
+  return jsonResponse(body, status, { "cache-control": "no-store" });
+}
+
+async function readJson(request) {
+  const text = await request.text();
+  if (!text) return {};
+  if (text.length > 64 * 1024) {
+    throw Object.assign(new Error("Request body too large"), {
+      status: 413,
+      code: "payload_too_large"
+    });
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error("Body must be valid JSON"), {
+      status: 400,
+      code: "invalid_json"
+    });
+  }
+}
+
+async function fetchJson(url, options = {}) {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await globalThis.fetch(url, {
+      method: options.method || "GET",
+      headers: {
+        accept: "application/json",
+        "user-agent": USER_AGENT,
+        ...(options.headers || {})
+      },
+      body: options.body,
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      const err = new Error(`Upstream ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function rpcRaw(url, method, params) {
+  const payload = await fetchJson(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    timeoutMs: 9000
+  });
+  if (payload?.error) {
+    throw new Error(payload.error.message || `RPC error ${payload.error.code}`);
+  }
+  return payload?.result ?? null;
+}
+
+async function rpcFirst(urls, method, params) {
+  let lastError;
+  for (const url of urls) {
+    try {
+      return await rpcRaw(url, method, params);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("All RPC endpoints failed");
+}
+
+/* ------------------------------------------------------------------ */
+/* Stateless HMAC-SHA256 bearer keys (`loop_...`)                      */
+/* ------------------------------------------------------------------ */
+
+export async function signKey(payload, secret) {
+  if (!secret) throw new Error("SIGNING_SECRET is not configured");
+  const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = b64urlEncode(await hmacSha256(secret, body));
+  return `${KEY_PREFIX}${body}.${sig}`;
+}
+
+export async function verifyKey(token, secret, now = nowSec()) {
+  if (!secret || typeof token !== "string" || !token.startsWith(KEY_PREFIX)) {
+    return { ok: false, reason: "malformed" };
+  }
+  const rest = token.slice(KEY_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot <= 0 || dot !== rest.lastIndexOf(".")) {
+    return { ok: false, reason: "malformed" };
+  }
+  const body = rest.slice(0, dot);
+  const sigText = rest.slice(dot + 1);
+  let provided;
+  try {
+    provided = b64urlDecode(sigText);
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  const expected = await hmacSha256(secret, body);
+  if (!timingSafeEqual(provided, expected)) {
+    return { ok: false, reason: "bad_signature" };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (!payload || typeof payload.exp !== "number" || !payload.t) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (payload.exp <= now) {
+    return { ok: false, reason: "expired", payload };
+  }
+  return { ok: true, payload };
+}
+
+async function authenticate(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const match = header.match(/^Bearer\s+(loop_[A-Za-z0-9_\-.]+)$/i);
+  if (!match) {
+    return {
+      ok: false,
+      status: 401,
+      code: "unauthorized",
+      message:
+        "Pro key required. Send Authorization: Bearer loop_... or activate a pass at POST /api/activate."
+    };
+  }
+  if (!env.SIGNING_SECRET) {
+    return {
+      ok: false,
+      status: 503,
+      code: "signing_not_configured",
+      message: "Pro authentication is not configured on this deployment."
+    };
+  }
+  const result = await verifyKey(match[1], env.SIGNING_SECRET);
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: 401,
+      code: result.reason === "expired" ? "key_expired" : "invalid_key",
+      message:
+        result.reason === "expired"
+          ? "This LoopGuard pass has expired. Activate a new pass at POST /api/activate."
+          : "This LoopGuard key is invalid or tampered."
+    };
+  }
+  return { ok: true, payload: result.payload, key: match[1] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Pendle PT & Morpho Blue Normalization + Loop Analytics Engine       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Strip Pendle `<chainId>-0x...` token IDs to a lowercase EVM address.
+ */
+export function extractAddress(raw) {
+  if (!raw) return "";
+  if (typeof raw === "object" && raw.address) {
+    return String(raw.address).trim().toLowerCase();
+  }
+  const s = String(raw).trim();
+  const dash = s.lastIndexOf("-");
+  const candidate = dash >= 0 ? s.slice(dash + 1) : s;
+  return /^0x[0-9a-fA-F]{40}$/.test(candidate) ? candidate.toLowerCase() : s.toLowerCase();
+}
+
+/**
+ * Classify a Pendle pool into asset family ("eth" | "btc" | "stable" | "other")
+ * so fallback Morpho borrow benchmarks use the matching debt asset.
+ */
+export function classifyAssetClass(name = "", categoryIds = []) {
+  const cats = new Set((Array.isArray(categoryIds) ? categoryIds : []).map((c) => String(c).toLowerCase()));
+  const n = String(name || "").toLowerCase();
+  if (cats.has("btc") || /\b(w?btc|cb?btc|lbtc|ebtc|hbtc|tbtc|solvbtc|unibtc)\b/i.test(n)) {
+    return "btc";
+  }
+  if (cats.has("eth") || /(^|[^a-z])(w?steth|w?eth|eeth|weeth|rseth|ezeth|rsweth|pufeth|meth|cbeth|oseth)([^a-z]|$)/i.test(n)) {
+    return "eth";
+  }
+  if (
+    cats.has("stables") ||
+    cats.has("rwa") ||
+    /(usd|dai|gho|frax|lvl|crvusd|usde|usdc|usdt|usds|usr|susd|reusd|yuty|fxsave)/i.test(n)
+  ) {
+    return "stable";
+  }
+  return "other";
+}
+
+/**
+ * Classify a Morpho loanAsset symbol into debt family ("eth" | "btc" | "stable" | "other").
+ */
+export function classifyLoanSymbol(symbol = "") {
+  const s = String(symbol || "").toUpperCase();
+  if (/^(USDC|USDT|USDT0|USDS|USDE|DAI|USDG|GHO|PYUSD|CRVUSD|FRXUSD|APXUSD|REUSD|USR|EURC|EURCV)$/.test(s)) {
+    return "stable";
+  }
+  if (/^(WETH|ETH|WSTETH|CBETH|RETH)$/.test(s)) {
+    return "eth";
+  }
+  if (/^(WBTC|CBBTC|LBTC|TBTC)$/.test(s)) {
+    return "btc";
+  }
+  return "other";
+}
+
+/**
+ * Convert decimal rate (0.1537) to percentage (15.37) safely.
+ */
+function decimalToPct(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const pct = n * 100;
+  return round2(clamp(pct, -MAX_SANE_APY_PCT, MAX_SANE_APY_PCT));
+}
+
+/**
+ * Compute leveraged PT-loop Net APR:
+ *   loopNetApr = L * ptFixedApy - (L - 1) * borrowApy
+ */
+export function computeLoopNetApr(ptFixedApyPct, borrowApyPct, leverage = 3) {
+  const pt = Number(ptFixedApyPct);
+  const borrow = Number(borrowApyPct);
+  const L = Number(leverage);
+  if (!Number.isFinite(pt) || !Number.isFinite(borrow) || !Number.isFinite(L) || L < 1) {
+    return 0;
+  }
+  return round2(L * pt - (L - 1) * borrow);
+}
+
+/**
+ * Normalize a raw Pendle v2 market object (supports both `/markets/active`
+ * nested `details` shape and `/markets?is_active=true` flat shape).
+ */
+export function normalizePendleMarket(raw, chainId, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object") return null;
+  const chain = CHAIN_BY_ID.get(Number(chainId));
+  if (!chain) return null;
+
+  const address = extractAddress(raw.address);
+  if (!address) return null;
+
+  const details = raw.details && typeof raw.details === "object" ? raw.details : {};
+  const name = String(raw.simpleName || raw.proSymbol || raw.name || "").trim();
+  if (!name) return null;
+
+  const expiry = String(raw.expiry || "");
+  const expiryMs = Date.parse(expiry);
+  if (!Number.isFinite(expiryMs)) return null;
+  const daysToMaturity = round2((expiryMs - nowMs) / 86_400_000);
+  if (daysToMaturity <= 0) return null;
+
+  const impliedRaw = details.impliedApy ?? raw.impliedApy;
+  const underlyingRaw =
+    details.underlyingApy ??
+    raw.underlyingApy ??
+    details.aggregatedApy ??
+    raw.aggregatedApy ??
+    0;
+  const aggregatedRaw = details.aggregatedApy ?? raw.aggregatedApy ?? underlyingRaw;
+  const pendleApyRaw = details.pendleApy ?? raw.pendleApy ?? 0;
+  const maxBoostedRaw = details.maxBoostedApy ?? raw.maxBoostedApy ?? aggregatedRaw;
+  const liqRaw =
+    typeof details.liquidity === "number"
+      ? details.liquidity
+      : typeof raw.liquidity === "number"
+        ? raw.liquidity
+        : raw.liquidity?.usd ?? 0;
+
+  const impliedApy = decimalToPct(impliedRaw);
+  const underlyingApy = decimalToPct(underlyingRaw);
+  const aggregatedApy = decimalToPct(aggregatedRaw);
+  const pendleApy = decimalToPct(pendleApyRaw);
+  const maxBoostedApy = decimalToPct(maxBoostedRaw);
+  const liquidityUsd = round2(Math.max(0, toNum(liqRaw)));
+  const fixedMinusUnderlyingSpread = round2(impliedApy - underlyingApy);
+
+  const categoryIds = Array.isArray(raw.categoryIds)
+    ? raw.categoryIds.map((c) => String(c))
+    : [];
+  const ptAddress = extractAddress(raw.pt);
+  const ytAddress = extractAddress(raw.yt);
+  const assetClass = classifyAssetClass(name, categoryIds);
+
+  return {
+    id: `${chain.id}:${address}`,
+    chain: chain.id,
+    chainId: chain.chainId,
+    chainLabel: chain.label,
+    name,
+    marketAddress: address,
+    ptAddress,
+    ytAddress,
+    expiry,
+    expiryDate: expiry.slice(0, 10),
+    daysToMaturity,
+    impliedApy,
+    underlyingApy,
+    fixedMinusUnderlyingSpread,
+    aggregatedApy,
+    pendleApy,
+    maxBoostedApy,
+    liquidityUsd,
+    isPrime: Boolean(raw.isPrime),
+    isNew: Boolean(raw.isNew),
+    categoryIds,
+    assetClass,
+    pendleUrl: `https://app.pendle.finance/trade/markets/${address}/swap?view=pt&chain=${chain.id}`
+  };
+}
+
+/**
+ * Normalize a Morpho Blue GraphQL market record into a risk & borrow benchmark object.
+ */
+export function normalizeMorphoMarket(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const chainId = Number(raw.morphoBlue?.chain?.id ?? raw.chainId);
+  const chain = CHAIN_BY_ID.get(chainId);
+  if (!chain) return null;
+
+  const marketId = String(raw.uniqueKey || raw.marketId || "").toLowerCase();
+  if (!marketId) return null;
+
+  const state = raw.state && typeof raw.state === "object" ? raw.state : {};
+  const loanSymbol = String(raw.loanAsset?.symbol || "").trim();
+  const loanAddress = extractAddress(raw.loanAsset?.address);
+  const collateralSymbol = String(raw.collateralAsset?.symbol || "IDLE").trim();
+  const collateralAddress = extractAddress(raw.collateralAsset?.address);
+  if (!loanSymbol) return null;
+
+  const lltvRaw = Number(raw.lltv || 0);
+  const lltvPct = lltvRaw > 1e12 ? round2((lltvRaw / 1e18) * 100) : round2(lltvRaw * 100);
+  const borrowApy = decimalToPct(state.borrowApy ?? state.netBorrowApy ?? 0);
+  const netBorrowApy = decimalToPct(state.netBorrowApy ?? state.borrowApy ?? 0);
+  const supplyApy = decimalToPct(state.supplyApy ?? 0);
+  const utilizationPct = round2(clamp(toNum(state.utilization) * 100, 0, 100));
+  const supplyUsd = round2(Math.max(0, toNum(state.supplyAssetsUsd)));
+  const borrowUsd = round2(Math.max(0, toNum(state.borrowAssetsUsd)));
+  const liquidityUsd = round2(Math.max(0, toNum(state.liquidityAssetsUsd)));
+  const isPtCollateral = /^PT-/i.test(collateralSymbol);
+  const loanClass = classifyLoanSymbol(loanSymbol);
+
+  const riskFlags = [];
+  if (utilizationPct >= UTILIZATION_DANGER_PCT) {
+    riskFlags.push("UTILIZATION_SPIKE");
+  } else if (utilizationPct >= UTILIZATION_WATCH_PCT) {
+    riskFlags.push("UTILIZATION_WATCH");
+  }
+  if (borrowApy >= 15) {
+    riskFlags.push("HIGH_BORROW_APY");
+  }
+
+  const riskLevel =
+    utilizationPct >= UTILIZATION_DANGER_PCT
+      ? "DANGER"
+      : utilizationPct >= UTILIZATION_WATCH_PCT || borrowApy >= 12
+        ? "WATCH"
+        : "SAFE";
+
+  return {
+    id: `${chain.id}:${marketId}`,
+    marketId,
+    protocol: "Morpho Blue",
+    chain: chain.id,
+    chainId: chain.chainId,
+    chainLabel: chain.label,
+    pair: `${collateralSymbol}/${loanSymbol}`,
+    collateralSymbol,
+    collateralAddress,
+    loanSymbol,
+    loanAddress,
+    loanClass,
+    isPtCollateral,
+    lltvPct,
+    borrowApy,
+    netBorrowApy,
+    supplyApy,
+    utilizationPct,
+    supplyUsd,
+    borrowUsd,
+    liquidityUsd,
+    riskLevel,
+    riskFlags,
+    morphoUrl: `https://app.morpho.org/${chain.id}/market/${marketId}`
+  };
+}
+
+/**
+ * Evaluate deterministic loop risk flags, riskLevel (SAFE | WATCH | DANGER),
+ * and 0-100 yieldScore for a Pendle PT pool paired with borrow cost.
+ */
+export function evaluateLoopRisk({
+  impliedApy,
+  borrowApy,
+  loop3xNetApr,
+  liquidityUsd,
+  daysToMaturity,
+  utilizationPct = null,
+  borrowSource = "morpho_chain_benchmark"
+}) {
+  const riskFlags = [];
+  const inverted = Number(borrowApy) > Number(impliedApy);
+  const utilDanger = utilizationPct !== null && Number(utilizationPct) >= UTILIZATION_DANGER_PCT;
+  const utilWatch =
+    utilizationPct !== null &&
+    Number(utilizationPct) >= UTILIZATION_WATCH_PCT &&
+    Number(utilizationPct) < UTILIZATION_DANGER_PCT;
+  const maturitySoon = Number(daysToMaturity) < MATURITY_SOON_DAYS;
+  const lowLiquidity = Number(liquidityUsd) < DEFAULT_MIN_LIQUIDITY_USD;
+
+  if (inverted) riskFlags.push("LOOP_INVERTED");
+  if (utilDanger) riskFlags.push("UTILIZATION_SPIKE");
+  else if (utilWatch) riskFlags.push("UTILIZATION_WATCH");
+  if (maturitySoon) riskFlags.push("MATURITY_SOON");
+  if (lowLiquidity) riskFlags.push("LOW_LIQUIDITY");
+
+  let riskLevel = "SAFE";
+  if (inverted || utilDanger) {
+    riskLevel = "DANGER";
+  } else if (utilWatch || maturitySoon || lowLiquidity) {
+    riskLevel = "WATCH";
+  }
+
+  // Deterministic yieldScore (0-100):
+  // - 3x loop net APR strength: up to 50 pts (log curve, 0 if negative)
+  // - Liquidity depth: up to 25 pts ($10K -> $50M log scale)
+  // - Maturity runway: up to 15 pts (sweet spot 30-180d)
+  // - Direct Morpho PT market bonus: +10 pts (vs +4 pts chain benchmark)
+  // - Risk penalties: inverted (-40), utilization spike (-22), watch (-8), maturity soon (-12)
+  const posLoop = Math.max(0, Number(loop3xNetApr || 0));
+  const yieldPts =
+    posLoop > 0
+      ? clamp((50 * Math.log1p(posLoop / 10)) / Math.log1p(50 / 10), 0, 50)
+      : 0;
+  const liqPts =
+    Number(liquidityUsd) > 0
+      ? clamp((Math.log10(Math.max(10_000, Number(liquidityUsd))) - 4) * 6.75, 0, 25)
+      : 0;
+  const days = Math.max(0, Number(daysToMaturity || 0));
+  const maturityPts =
+    days >= 30 ? clamp(15 - Math.max(0, days - 240) * 0.02, 8, 15) : clamp((days / 30) * 12, 0, 12);
+  const matchPts = borrowSource === "morpho_pt_direct" ? 10 : 4;
+
+  let penalty = 0;
+  if (inverted) penalty += 40;
+  if (utilDanger) penalty += 22;
+  else if (utilWatch) penalty += 8;
+  if (maturitySoon) penalty += 12;
+  if (lowLiquidity) penalty += 10;
+
+  const yieldScore = Math.round(clamp(yieldPts + liqPts + maturityPts + matchPts - penalty, 0, 100));
+
+  return {
+    riskLevel,
+    riskFlags,
+    isInverted: inverted,
+    yieldScore
+  };
+}
+
+/**
+ * Compute weighted-median / liquidity-weighted Morpho Blue borrow benchmarks per
+ * (chain, loanClass) so Pendle PT pools without a direct PT Morpho market get
+ * an accurate live chain borrow benchmark.
+ */
+export function buildBorrowBenchmarks(morphoMarkets) {
+  const buckets = new Map();
+  for (const m of morphoMarkets) {
+    if (!m || m.supplyUsd < 100_000 || m.borrowApy <= 0) continue;
+    const key = `${m.chain}:${m.loanClass}`;
+    const list = buckets.get(key) || [];
+    list.push(m);
+    buckets.set(key, list);
+  }
+
+  const benchmarks = new Map();
+  for (const [key, list] of buckets.entries()) {
+    // Prefer non-PT blue-chip liquid lending markets for chain baseline borrow APY
+    const liquid = list.filter((m) => !m.isPtCollateral && m.supplyUsd >= 250_000);
+    const pool = liquid.length ? liquid : list;
+    let weightSum = 0;
+    let weightedBorrow = 0;
+    let weightedUtil = 0;
+    let topMarket = pool[0];
+    for (const m of pool) {
+      const w = Math.sqrt(Math.max(1, m.supplyUsd));
+      weightSum += w;
+      weightedBorrow += m.borrowApy * w;
+      weightedUtil += m.utilizationPct * w;
+      if (m.supplyUsd > (topMarket?.supplyUsd || 0)) topMarket = m;
+    }
+    benchmarks.set(key, {
+      borrowApy: round2(weightedBorrow / Math.max(1, weightSum)),
+      utilizationPct: round2(weightedUtil / Math.max(1, weightSum)),
+      loanSymbol: topMarket?.loanSymbol || (key.endsWith(":eth") ? "WETH" : key.endsWith(":btc") ? "WBTC" : "USDC"),
+      sampleMarkets: pool.length
+    });
+  }
+
+  // Conservative static fallback if an entire chain/class had zero Morpho liquidity
+  const defaults = {
+    stable: { borrowApy: 5.5, utilizationPct: 78, loanSymbol: "USDC", sampleMarkets: 0 },
+    eth: { borrowApy: 2.6, utilizationPct: 75, loanSymbol: "WETH", sampleMarkets: 0 },
+    btc: { borrowApy: 1.5, utilizationPct: 65, loanSymbol: "WBTC", sampleMarkets: 0 },
+    other: { borrowApy: 5.5, utilizationPct: 78, loanSymbol: "USDC", sampleMarkets: 0 }
+  };
+
+  return {
+    get(chain, assetClass) {
+      const cls = assetClass === "other" ? "stable" : assetClass;
+      return (
+        benchmarks.get(`${chain}:${cls}`) ||
+        benchmarks.get(`${chain}:stable`) ||
+        benchmarks.get(`ethereum:${cls}`) ||
+        benchmarks.get("ethereum:stable") ||
+        defaults[cls] ||
+        defaults.stable
+      );
+    },
+    toObject() {
+      const out = {};
+      for (const [k, v] of benchmarks.entries()) out[k] = v;
+      return out;
+    }
+  };
+}
+
+/**
+ * Combine Pendle PT markets with exact Morpho Blue PT collateral markets (matched
+ * by chainId + ptAddress) or chain-level Morpho borrow benchmarks.
+ */
+export function buildLoopYields(pendleMarkets, morphoMarkets) {
+  const ptMarketsByAddr = new Map();
+  for (const m of morphoMarkets) {
+    if (!m.collateralAddress) continue;
+    const k = `${m.chain}:${m.collateralAddress}`;
+    const arr = ptMarketsByAddr.get(k) || [];
+    arr.push(m);
+    ptMarketsByAddr.set(k, arr);
+  }
+  for (const arr of ptMarketsByAddr.values()) {
+    arr.sort((a, b) => b.supplyUsd - a.supplyUsd);
+  }
+
+  const benchmarks = buildBorrowBenchmarks(morphoMarkets);
+  const rows = [];
+
+  for (const p of pendleMarkets) {
+    const directMatches = ptMarketsByAddr.get(`${p.chain}:${p.ptAddress}`) || [];
+    // Prefer direct Morpho market with >= $50K supply; otherwise pick largest direct or benchmark
+    const direct = directMatches.find((m) => m.supplyUsd >= 50_000) || directMatches[0] || null;
+    const bench = benchmarks.get(p.chain, p.assetClass);
+
+    const useDirect = Boolean(direct);
+    const borrowApy = useDirect ? direct.borrowApy : bench.borrowApy;
+    const borrowAsset = useDirect ? direct.loanSymbol : bench.loanSymbol;
+    const borrowSource = useDirect ? "morpho_pt_direct" : "morpho_chain_benchmark";
+    const morphoUtilizationPct = useDirect ? direct.utilizationPct : bench.utilizationPct;
+    const morphoLltvPct = useDirect ? direct.lltvPct : null;
+    const morphoSupplyUsd = useDirect ? direct.supplyUsd : null;
+    const morphoLiquidityUsd = useDirect ? direct.liquidityUsd : null;
+    const morphoMarketId = useDirect ? direct.marketId : null;
+    const morphoPair = useDirect ? direct.pair : `Est. ${p.chainLabel} ${borrowAsset} Borrow`;
+
+    const loopSpread1x = round2(p.impliedApy - borrowApy);
+    const loop3xNetApr = computeLoopNetApr(p.impliedApy, borrowApy, 3);
+    const loop5xNetApr = computeLoopNetApr(p.impliedApy, borrowApy, 5);
+
+    const risk = evaluateLoopRisk({
+      impliedApy: p.impliedApy,
+      borrowApy,
+      loop3xNetApr,
+      liquidityUsd: p.liquidityUsd,
+      daysToMaturity: p.daysToMaturity,
+      utilizationPct: useDirect ? direct.utilizationPct : null,
+      borrowSource
+    });
+
+    rows.push({
+      ...p,
+      borrowApy,
+      borrowAsset,
+      borrowSource,
+      morphoPair,
+      morphoMarketId,
+      morphoUtilizationPct,
+      morphoLltvPct,
+      morphoSupplyUsd,
+      morphoLiquidityUsd,
+      loopSpread1x,
+      loop3xNetApr,
+      loop5xNetApr,
+      riskLevel: risk.riskLevel,
+      riskFlags: risk.riskFlags,
+      isInverted: risk.isInverted,
+      yieldScore: risk.yieldScore
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (b.yieldScore !== a.yieldScore) return b.yieldScore - a.yieldScore;
+    if (b.loop3xNetApr !== a.loop3xNetApr) return b.loop3xNetApr - a.loop3xNetApr;
+    return b.liquidityUsd - a.liquidityUsd;
+  });
+
+  return { yields: rows, benchmarks: benchmarks.toObject() };
+}
+
+export function buildUtilizationRisks(morphoMarkets, { minSupplyUsd = 100_000, minUtilization = 75 } = {}) {
+  return morphoMarkets
+    .filter((m) => m.supplyUsd >= minSupplyUsd && m.utilizationPct >= minUtilization)
+    .sort((a, b) => {
+      if (b.utilizationPct !== a.utilizationPct) return b.utilizationPct - a.utilizationPct;
+      if (b.borrowApy !== a.borrowApy) return b.borrowApy - a.borrowApy;
+      return b.supplyUsd - a.supplyUsd;
+    });
+}
+
+export function filterYields(
+  yields,
+  {
+    chain = "",
+    minLiquidityUsd = DEFAULT_MIN_LIQUIDITY_USD,
+    minApy = -999,
+    minLoop3x = null,
+    risk = "",
+    directOnly = false,
+    search = ""
+  } = {}
+) {
+  const c = String(chain || "").trim().toLowerCase();
+  const r = String(risk || "").trim().toUpperCase();
+  const q = String(search || "").trim().toLowerCase();
+  const minLiq = Number.isFinite(Number(minLiquidityUsd)) ? Math.max(0, Number(minLiquidityUsd)) : 0;
+  const minImplied = Number.isFinite(Number(minApy)) ? Number(minApy) : -999;
+  const hasMinLoop3x = minLoop3x !== null && minLoop3x !== undefined && minLoop3x !== "" && Number.isFinite(Number(minLoop3x));
+
+  return yields.filter((row) => {
+    if (c && c !== "all" && row.chain !== c) return false;
+    if (row.liquidityUsd < minLiq) return false;
+    if (row.impliedApy < minImplied) return false;
+    if (hasMinLoop3x && row.loop3xNetApr < Number(minLoop3x)) return false;
+    if (r && r !== "ALL" && row.riskLevel !== r) return false;
+    if (directOnly && row.borrowSource !== "morpho_pt_direct") return false;
+    if (q) {
+      const hay = `${row.name} ${row.chainLabel} ${row.morphoPair} ${row.borrowAsset} ${row.categoryIds.join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Live Snapshot Loader + In-Memory Cache                              */
+/* ------------------------------------------------------------------ */
+
+let snapshotCache = { at: 0, promise: null, data: null };
+
+export function __resetSnapshotCache() {
+  snapshotCache = { at: 0, promise: null, data: null };
+}
+
+async function timedFetch(label, fn) {
+  const t0 = Date.now();
+  try {
+    const data = await fn();
+    return { label, ok: true, ms: Date.now() - t0, data };
+  } catch (error) {
+    return {
+      label,
+      ok: false,
+      ms: Date.now() - t0,
+      error: String(error?.message || error).slice(0, 140)
+    };
+  }
+}
+
+export async function loadSnapshot(env = {}) {
+  const nowMs = Date.now();
+  const fetchedAt = new Date(nowMs).toISOString();
+
+  const [ethRes, baseRes, arbRes, morphoRes] = await Promise.all([
+    timedFetch("pendle_ethereum", () => fetchJson(CHAINS.ethereum.pendleUrl, { timeoutMs: 8500 })),
+    timedFetch("pendle_base", () => fetchJson(CHAINS.base.pendleUrl, { timeoutMs: 8500 })),
+    timedFetch("pendle_arbitrum", () => fetchJson(CHAINS.arbitrum.pendleUrl, { timeoutMs: 8500 })),
+    timedFetch("morpho_blue", () =>
+      fetchJson(MORPHO_GRAPHQL_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: MORPHO_COMBINED_QUERY }),
+        timeoutMs: 9000
+      })
+    )
+  ]);
+
+  const pendleMarkets = [];
+  const countsByChain = { ethereum: 0, base: 0, arbitrum: 0 };
+
+  const pendleFeeds = [
+    [1, "ethereum", ethRes],
+    [8453, "base", baseRes],
+    [42161, "arbitrum", arbRes]
+  ];
+
+  for (const [chainId, chainKey, res] of pendleFeeds) {
+    if (!res.ok) continue;
+    const rawList = Array.isArray(res.data?.markets)
+      ? res.data.markets
+      : Array.isArray(res.data?.results)
+        ? res.data.results
+        : [];
+    for (const item of rawList) {
+      const normalized = normalizePendleMarket(item, chainId, nowMs);
+      if (normalized) {
+        pendleMarkets.push(normalized);
+        countsByChain[chainKey] += 1;
+      }
+    }
+  }
+
+  if (pendleMarkets.length === 0) {
+    throw new Error("No live Pendle v2 markets responded across Ethereum, Base, or Arbitrum.");
+  }
+
+  const morphoDedup = new Map();
+  if (morphoRes.ok && morphoRes.data?.data) {
+    const groups = [
+      morphoRes.data.data.top?.items,
+      morphoRes.data.data.arb?.items,
+      morphoRes.data.data.pt?.items,
+      morphoRes.data.data.markets?.items
+    ];
+    for (const arr of groups) {
+      if (!Array.isArray(arr)) continue;
+      for (const raw of arr) {
+        const norm = normalizeMorphoMarket(raw);
+        if (norm) morphoDedup.set(norm.id, norm);
+      }
+    }
+  }
+  const morphoMarkets = Array.from(morphoDedup.values());
+
+  const { yields, benchmarks } = buildLoopYields(pendleMarkets, morphoMarkets);
+  const liquidYields = filterYields(yields, { minLiquidityUsd: DEFAULT_MIN_LIQUIDITY_USD });
+  const utilizationRisks = buildUtilizationRisks(morphoMarkets, {
+    minSupplyUsd: 100_000,
+    minUtilization: UTILIZATION_WATCH_PCT
+  });
+  const dangerUtilizationCount = utilizationRisks.filter(
+    (m) => m.utilizationPct >= UTILIZATION_DANGER_PCT
+  ).length;
+  const invertedCount = liquidYields.filter((y) => y.isInverted).length;
+  const directPtMatches = yields.filter((y) => y.borrowSource === "morpho_pt_direct").length;
+
+  const topLiquid = liquidYields[0] || yields[0] || null;
+  const topRisk = utilizationRisks[0] || null;
+
+  const chainHealth = Object.values(CHAINS).map((c) => ({
+    id: c.id,
+    chainId: c.chainId,
+    label: c.label,
+    live: countsByChain[c.id] > 0,
+    pendleMarkets: countsByChain[c.id] || 0,
+    morphoMarkets: morphoMarkets.filter((m) => m.chain === c.id).length
+  }));
+
+  return {
+    fetchedAt,
+    chainsLive: chainHealth.filter((c) => c.live).map((c) => c.id),
+    chainHealth,
+    upstreams: [ethRes, baseRes, arbRes, morphoRes].map((r) => ({
+      feed: r.label,
+      ok: r.ok,
+      ms: r.ms,
+      ...(r.error ? { error: r.error } : {})
+    })),
+    stats: {
+      chainsLive: chainHealth.filter((c) => c.live).length,
+      pendleMarketsTotal: pendleMarkets.length,
+      liquidPendleMarkets: liquidYields.length,
+      morphoMarketsTracked: morphoMarkets.length,
+      directMorphoPtMatches: directPtMatches,
+      utilizationWatchCount: utilizationRisks.length,
+      utilizationDangerCount: dangerUtilizationCount,
+      invertedLoopsCount: invertedCount,
+      topPtFixedApy: topLiquid ? topLiquid.impliedApy : 0,
+      topLoop3xApr: topLiquid ? topLiquid.loop3xNetApr : 0,
+      topPoolName: topLiquid ? `${topLiquid.name} (${topLiquid.chainLabel})` : null,
+      highestUtilizationPct: topRisk ? topRisk.utilizationPct : 0
+    },
+    model: {
+      formula: "loopNetApr(L) = L * ptFixedApy - (L - 1) * borrowApy",
+      defaultMinLiquidityUsd: DEFAULT_MIN_LIQUIDITY_USD,
+      utilizationWatchPct: UTILIZATION_WATCH_PCT,
+      utilizationDangerPct: UTILIZATION_DANGER_PCT,
+      maturitySoonDays: MATURITY_SOON_DAYS,
+      note:
+        "Direct Morpho Blue PT collateral markets are matched by exact on-chain PT address; other Pendle pools benchmark against liquidity-weighted Morpho Blue borrow APY on the same chain. Excludes swap slippage, gas, and liquidation penalties."
+    },
+    benchmarks,
+    yields,
+    morphoMarkets,
+    utilizationRisks
+  };
+}
+
+async function getSnapshot(env) {
+  const ttlMs = Math.max(10, Number(env.SNAPSHOT_TTL_SECONDS || 45)) * 1000;
+  const now = Date.now();
+  if (snapshotCache.data && now - snapshotCache.at < ttlMs) {
+    return snapshotCache.data;
+  }
+  if (!snapshotCache.promise) {
+    snapshotCache.promise = loadSnapshot(env)
+      .then((data) => {
+        snapshotCache = { at: Date.now(), promise: null, data };
+        return data;
+      })
+      .catch((error) => {
+        snapshotCache.promise = null;
+        throw error;
+      });
+  }
+  return snapshotCache.promise;
+}
+
+/* ------------------------------------------------------------------ */
+/* On-chain USDC Payment Verification (Base ERC-20 & Solana SPL)       */
+/* ------------------------------------------------------------------ */
+
+function paymentFail(status, code, message, details) {
+  return { ok: false, status, code, message, details };
+}
+
+export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    return paymentFail(
+      400,
+      "invalid_tx_hash",
+      "Base transaction hash must be 0x followed by 64 hex characters."
+    );
+  }
+
+  let receipt;
+  try {
+    receipt = await rpcFirst(BASE_RPCS, "eth_getTransactionReceipt", [txHash]);
+  } catch {
+    return paymentFail(
+      502,
+      "rpc_unavailable",
+      "Base RPC is unavailable right now. Try again in a moment."
+    );
+  }
+  if (!receipt) {
+    return paymentFail(404, "tx_not_found", "Transaction not found on Base mainnet.");
+  }
+  if (String(receipt.status).toLowerCase() !== "0x1") {
+    return paymentFail(422, "tx_failed", "This transaction reverted on-chain.");
+  }
+
+  let total = 0n;
+  for (const log of Array.isArray(receipt.logs) ? receipt.logs : []) {
+    if (String(log.address || "").toLowerCase() !== USDC_BASE.toLowerCase()) continue;
+    const topics = Array.isArray(log.topics) ? log.topics : [];
+    if (String(topics[0] || "").toLowerCase() !== TRANSFER_TOPIC) continue;
+    if (topics.length < 3) continue;
+    const to = `0x${String(topics[2]).slice(-40).toLowerCase()}`;
+    if (to !== PAY_BASE.toLowerCase()) continue;
+    try {
+      total += BigInt(log.data || "0x0");
+    } catch {
+      /* ignore malformed log */
+    }
+  }
+
+  if (total === 0n) {
+    return paymentFail(
+      422,
+      "wrong_recipient",
+      "No USDC Transfer to the LoopGuard Base payTo address was found in this transaction."
+    );
+  }
+  if (total < MIN_PASS_RAW) {
+    return paymentFail(
+      402,
+      "insufficient_amount",
+      `Received ${formatUsdcRaw(total)} USDC; the minimum pass is 9 USDC ($9 / 7 days).`,
+      { amountUsdc: Number(total) / 10 ** USDC_DECIMALS, requiredUsdc: 9 }
+    );
+  }
+
+  let timestamp = 0;
+  try {
+    const block = await rpcFirst(BASE_RPCS, "eth_getBlockByNumber", [
+      receipt.blockNumber,
+      false
+    ]);
+    if (block?.timestamp) timestamp = Number(BigInt(block.timestamp));
+  } catch {
+    /* timestamp is optional */
+  }
+  if (timestamp) {
+    const age = now - timestamp;
+    if (age > TX_MAX_AGE_SECONDS) {
+      return paymentFail(
+        422,
+        "tx_too_old",
+        "This transaction is older than 30 days and cannot activate a new pass."
+      );
+    }
+    if (age < -300) {
+      return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+    }
+  }
+
+  return {
+    ok: true,
+    chain: "base",
+    txHash: txHash.toLowerCase(),
+    amountUsdc: Number(total) / 10 ** USDC_DECIMALS,
+    amountRaw: total.toString(),
+    blockNumber: receipt.blockNumber,
+    timestamp: timestamp || null
+  };
+}
+
+export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
+    return paymentFail(
+      400,
+      "invalid_tx_hash",
+      "Solana signature must be base58 and 64–88 characters long."
+    );
+  }
+
+  let tx;
+  try {
+    tx = await rpcFirst(SOL_RPCS, "getTransaction", [
+      signature,
+      {
+        encoding: "jsonParsed",
+        maxSupportedTransactionVersion: 0,
+        commitment: "confirmed"
+      }
+    ]);
+  } catch {
+    return paymentFail(
+      502,
+      "rpc_unavailable",
+      "Solana RPC is unavailable right now. Try again in a moment."
+    );
+  }
+  if (!tx) {
+    return paymentFail(404, "tx_not_found", "Transaction not found on Solana mainnet.");
+  }
+  if (tx.meta?.err) {
+    return paymentFail(422, "tx_failed", "This transaction failed on-chain.");
+  }
+
+  const pre = Array.isArray(tx.meta?.preTokenBalances) ? tx.meta.preTokenBalances : [];
+  const post = Array.isArray(tx.meta?.postTokenBalances) ? tx.meta.postTokenBalances : [];
+  const balanceForPayTo = (balances) =>
+    balances.reduce((sum, balance) => {
+      if (String(balance.mint || "") !== USDC_SOL) return sum;
+      if (String(balance.owner || "") !== PAY_SOL) return sum;
+      try {
+        return sum + BigInt(balance.uiTokenAmount?.amount || "0");
+      } catch {
+        return sum;
+      }
+    }, 0n);
+
+  const delta = balanceForPayTo(post) - balanceForPayTo(pre);
+  if (delta <= 0n) {
+    return paymentFail(
+      422,
+      "wrong_recipient",
+      "No positive USDC balance delta to the LoopGuard Solana payTo address was found."
+    );
+  }
+  if (delta < MIN_PASS_RAW) {
+    return paymentFail(
+      402,
+      "insufficient_amount",
+      `Received ${formatUsdcRaw(delta)} USDC; the minimum pass is 9 USDC ($9 / 7 days).`,
+      { amountUsdc: Number(delta) / 10 ** USDC_DECIMALS, requiredUsdc: 9 }
+    );
+  }
+
+  const timestamp = Number(tx.blockTime || 0);
+  if (timestamp) {
+    const age = now - timestamp;
+    if (age > TX_MAX_AGE_SECONDS) {
+      return paymentFail(
+        422,
+        "tx_too_old",
+        "This transaction is older than 30 days and cannot activate a new pass."
+      );
+    }
+    if (age < -300) {
+      return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+    }
+  }
+
+  return {
+    ok: true,
+    chain: "solana",
+    txHash: signature,
+    amountUsdc: Number(delta) / 10 ** USDC_DECIMALS,
+    amountRaw: delta.toString(),
+    slot: tx.slot ?? null,
+    timestamp: timestamp || null
+  };
+}
+
+async function handleActivate(request, env) {
+  if (!env.SIGNING_SECRET) {
+    return errorResponse(
+      503,
+      "signing_not_configured",
+      "Activation is not enabled on this deployment (missing SIGNING_SECRET)."
+    );
+  }
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
+  }
+
+  const chain = String(body.chain || "").trim().toLowerCase();
+  const txHash = String(body.txHash || body.signature || "").trim();
+  if (chain !== "base" && chain !== "solana") {
+    return errorResponse(400, "invalid_chain", "chain must be 'base' or 'solana'.");
+  }
+  if (!txHash) {
+    return errorResponse(400, "missing_tx_hash", "Provide the USDC transfer txHash.");
+  }
+
+  let proof;
+  try {
+    proof =
+      chain === "base"
+        ? await verifyBasePayment(txHash)
+        : await verifySolanaPayment(txHash);
+  } catch {
+    return errorResponse(
+      502,
+      "verification_error",
+      "Could not verify this transaction right now. Try again."
+    );
+  }
+  if (!proof.ok) {
+    return errorResponse(proof.status, proof.code, proof.message, proof.details);
+  }
+
+  const hasKv = isKvBound(env);
+  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
+  if (hasKv) {
+    try {
+      const seenRaw = await env.LOOPGUARD_KV.get(replayKey);
+      if (seenRaw) {
+        let seen = null;
+        try {
+          seen = JSON.parse(seenRaw);
+        } catch {
+          seen = null;
+        }
+        if (seen && typeof seen.apiKey === "string" && Number.isFinite(seen.exp)) {
+          if (seen.exp <= nowSec()) {
+            return errorResponse(
+              409,
+              "tx_already_used",
+              "This transaction's LoopGuard pass has already expired and cannot be reused."
+            );
+          }
+          return jsonResponse(
+            {
+              ok: true,
+              tier: seen.tier,
+              plan: seen.plan,
+              amountUsdc: seen.amountUsdc,
+              chain: seen.chain || chain,
+              txHash: seen.txHash || proof.txHash,
+              apiKey: seen.apiKey,
+              expiresAt: seen.expiresAt || new Date(seen.exp * 1000).toISOString(),
+              expiresInDays: seen.expiresInDays,
+              usage: {
+                authorization: `Bearer ${seen.apiKey}`,
+                endpoints: [
+                  "GET /api/pro/yields",
+                  "GET /api/pro/alerts",
+                  "POST /api/pro/alerts",
+                  "POST /mcp"
+                ]
+              },
+              replayProtection: true,
+              replayed: true,
+              note: "Returned existing key for this transaction (idempotent replay protection)."
+            },
+            200,
+            { "cache-control": "no-store" }
+          );
+        }
+        return errorResponse(
+          409,
+          "tx_already_used",
+          "This transaction has already been used to activate a LoopGuard key."
+        );
+      }
+    } catch {
+      /* KV read failed; fall through to stateless minting */
+    }
+  }
+
+  const tier = proof.amountUsdc >= 25 ? "pro" : "pass";
+  const days = tier === "pro" ? PRO_DAYS : PASS_DAYS;
+  const plan = tier === "pro" ? "$25 / 30 days" : "$9 / 7 days";
+  const issuedAt = nowSec();
+  const expires = issuedAt + days * 86400;
+  const expiresAt = new Date(expires * 1000).toISOString();
+  const amountUsdc = Number(proof.amountUsdc.toFixed(6));
+  const payload = {
+    v: 1,
+    t: tier,
+    exp: expires,
+    iat: issuedAt,
+    chain,
+    tx: txHash.toLowerCase(),
+    amt: amountUsdc
+  };
+  const apiKey = await signKey(payload, env.SIGNING_SECRET);
+
+  if (hasKv) {
+    try {
+      await env.LOOPGUARD_KV.put(
+        replayKey,
+        JSON.stringify({
+          at: issuedAt,
+          exp: expires,
+          expiresAt,
+          expiresInDays: days,
+          tier,
+          plan,
+          amountUsdc,
+          chain,
+          txHash: proof.txHash,
+          apiKey
+        }),
+        { expirationTtl: TX_MAX_AGE_SECONDS }
+      );
+    } catch {
+      /* KV optional */
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      tier,
+      plan,
+      amountUsdc,
+      chain,
+      txHash: proof.txHash,
+      apiKey,
+      expiresAt,
+      expiresInDays: days,
+      usage: {
+        authorization: `Bearer ${apiKey}`,
+        endpoints: [
+          "GET /api/pro/yields",
+          "GET /api/pro/alerts",
+          "POST /api/pro/alerts",
+          "POST /mcp"
+        ]
+      },
+      replayProtection: Boolean(hasKv),
+      replayed: false,
+      note: "Store this key securely. It is stateless and valid until expiry."
+    },
+    200,
+    { "cache-control": "no-store" }
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Real-Time Push Alerts (Discord Webhooks + Telegram + Cron Dedup)    */
+/* ------------------------------------------------------------------ */
+
+const DISCORD_WEBHOOK_RE =
+  /^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
+const TELEGRAM_CHAT_ID_RE = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{5,32})$/;
+const ALERT_SUB_PREFIX = "alert:sub:";
+const ALERT_SEEN_PREFIX = "seen:";
+const PUBLIC_SEEN_PREFIX = "seen:public:";
+const PUBLIC_CHANNEL_LAST_TS_KEY = "public_channel_last_ts";
+const SEEN_TTL_SECONDS = 6 * 3600;
+const PUBLIC_CHANNEL_COOLDOWN_SECONDS = 3600;
+const MAX_ALERTS_PER_SUB_PER_TICK = 5;
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function deriveSubId(apiKey) {
+  return (await sha256Hex(apiKey)).slice(0, 16);
+}
+
+export function validateAlertInput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, status: 400, code: "invalid_payload", message: "Body must be a JSON object." };
+  }
+
+  const discordWebhookUrl =
+    body.discordWebhookUrl === undefined || body.discordWebhookUrl === null
+      ? ""
+      : String(body.discordWebhookUrl).trim();
+  const telegramChatId =
+    body.telegramChatId === undefined || body.telegramChatId === null
+      ? ""
+      : String(body.telegramChatId).trim();
+
+  if (discordWebhookUrl && !DISCORD_WEBHOOK_RE.test(discordWebhookUrl)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_webhook_url",
+      message:
+        "discordWebhookUrl must match https://discord.com/api/webhooks/<id>/<token> (or discordapp.com)."
+    };
+  }
+
+  if (telegramChatId && !TELEGRAM_CHAT_ID_RE.test(telegramChatId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_telegram_chat_id",
+      message: "telegramChatId must be a numeric Telegram chat ID or @channel username."
+    };
+  }
+
+  const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+  if (!discordWebhookUrl && !telegramChatId) {
+    return {
+      ok: false,
+      status: 400,
+      code: "missing_destination",
+      message: "Provide at least one alert destination: discordWebhookUrl or telegramChatId."
+    };
+  }
+
+  const minLoopAprRaw =
+    body.minLoopApr === undefined || body.minLoopApr === "" ? 20 : Number(body.minLoopApr);
+  if (!Number.isFinite(minLoopAprRaw) || minLoopAprRaw < 0 || minLoopAprRaw > 500) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_min_loop_apr",
+      message: "minLoopApr must be a number between 0 and 500."
+    };
+  }
+
+  const minUtilizationRaw =
+    body.minUtilization === undefined || body.minUtilization === ""
+      ? UTILIZATION_DANGER_PCT
+      : Number(body.minUtilization);
+  if (!Number.isFinite(minUtilizationRaw) || minUtilizationRaw < 50 || minUtilizationRaw > 100) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_min_utilization",
+      message: "minUtilization must be a number between 50 and 100."
+    };
+  }
+
+  const minLiquidityRaw =
+    body.minLiquidityUsd === undefined || body.minLiquidityUsd === ""
+      ? DEFAULT_MIN_LIQUIDITY_USD
+      : Number(body.minLiquidityUsd);
+  if (!Number.isFinite(minLiquidityRaw) || minLiquidityRaw < 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_min_liquidity",
+      message: "minLiquidityUsd must be a non-negative number."
+    };
+  }
+
+  const chainRaw =
+    body.chain === undefined || body.chain === null || body.chain === ""
+      ? "all"
+      : String(body.chain).trim().toLowerCase();
+  if (chainRaw !== "all" && !CHAINS[chainRaw]) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_chain",
+      message: "chain must be 'all', 'ethereum', 'base', or 'arbitrum'."
+    };
+  }
+
+  const alertOnInversion =
+    body.alertOnInversion === undefined ? true : Boolean(body.alertOnInversion);
+  const alertOnUtilization =
+    body.alertOnUtilization === undefined ? true : Boolean(body.alertOnUtilization);
+  const poolFilter =
+    body.pool === undefined || body.pool === null
+      ? ""
+      : String(body.pool).trim().toUpperCase().slice(0, 24);
+
+  return {
+    ok: true,
+    config: {
+      discordWebhookUrl: discordWebhookUrl || null,
+      telegramChatId: telegramChatId || null,
+      chain: chainRaw,
+      minLoopApr: round2(minLoopAprRaw),
+      minUtilization: round2(minUtilizationRaw),
+      minLiquidityUsd: Math.round(minLiquidityRaw),
+      alertOnInversion,
+      alertOnUtilization,
+      pool: poolFilter,
+      enabled
+    }
+  };
+}
+
+export function collectMatchingAlerts(snapshot, sub) {
+  if (!sub || sub.enabled === false) return [];
+  const matches = [];
+  const chainFilter = sub.chain && sub.chain !== "all" ? sub.chain : "";
+  const poolFilter = sub.pool ? String(sub.pool).trim().toUpperCase() : "";
+  const minLiq = Number.isFinite(Number(sub.minLiquidityUsd))
+    ? Number(sub.minLiquidityUsd)
+    : DEFAULT_MIN_LIQUIDITY_USD;
+  const minLoopApr = Number.isFinite(Number(sub.minLoopApr)) ? Number(sub.minLoopApr) : 20;
+  const minUtil = Number.isFinite(Number(sub.minUtilization))
+    ? Number(sub.minUtilization)
+    : UTILIZATION_DANGER_PCT;
+
+  // 1. Loop inversion alerts (highest priority risk)
+  if (sub.alertOnInversion !== false) {
+    for (const y of snapshot.yields || []) {
+      if (chainFilter && y.chain !== chainFilter) continue;
+      if (y.liquidityUsd < minLiq) continue;
+      if (poolFilter && !y.name.toUpperCase().includes(poolFilter)) continue;
+      if (y.isInverted) {
+        matches.push({
+          kind: "LOOP_INVERTED",
+          dedupId: `inv:${y.id}`,
+          chain: y.chain,
+          chainLabel: y.chainLabel,
+          title: `LOOP INVERTED · ${y.name} (${y.chainLabel})`,
+          summary: `Borrow APY (${formatPct(y.borrowApy)}) exceeds PT Fixed APY (${formatPct(y.impliedApy)})`,
+          impliedApy: y.impliedApy,
+          borrowApy: y.borrowApy,
+          loop3xNetApr: y.loop3xNetApr,
+          liquidityUsd: y.liquidityUsd,
+          utilizationPct: y.morphoUtilizationPct,
+          daysToMaturity: y.daysToMaturity,
+          riskLevel: "DANGER",
+          url: y.pendleUrl
+        });
+      }
+    }
+  }
+
+  // 2. Morpho lending utilization spike alerts
+  if (sub.alertOnUtilization !== false) {
+    for (const m of snapshot.utilizationRisks || []) {
+      if (chainFilter && m.chain !== chainFilter) continue;
+      if (m.supplyUsd < minLiq) continue;
+      if (poolFilter && !m.pair.toUpperCase().includes(poolFilter)) continue;
+      if (m.utilizationPct >= minUtil) {
+        matches.push({
+          kind: "UTILIZATION_SPIKE",
+          dedupId: `util:${m.id}`,
+          chain: m.chain,
+          chainLabel: m.chainLabel,
+          title: `UTILIZATION SPIKE · ${m.pair} (${m.chainLabel})`,
+          summary: `Morpho utilization hit ${m.utilizationPct.toFixed(1)}% (borrow ${formatPct(m.borrowApy)}, liq ${formatUsd(m.liquidityUsd)})`,
+          impliedApy: null,
+          borrowApy: m.borrowApy,
+          loop3xNetApr: null,
+          liquidityUsd: m.supplyUsd,
+          utilizationPct: m.utilizationPct,
+          daysToMaturity: null,
+          riskLevel: "DANGER",
+          url: m.morphoUrl
+        });
+      }
+    }
+  }
+
+  // 3. High-APY Pendle PT leveraged loop alerts
+  for (const y of snapshot.yields || []) {
+    if (chainFilter && y.chain !== chainFilter) continue;
+    if (y.liquidityUsd < minLiq) continue;
+    if (poolFilter && !y.name.toUpperCase().includes(poolFilter)) continue;
+    if (!y.isInverted && y.loop3xNetApr >= minLoopApr) {
+      matches.push({
+        kind: "HIGH_PT_LOOP",
+        dedupId: `loop:${y.id}`,
+        chain: y.chain,
+        chainLabel: y.chainLabel,
+        title: `PT LOOP · ${y.name} (${y.chainLabel}) · ${formatPct(y.loop3xNetApr)} 3× Net`,
+        summary: `PT Fixed ${formatPct(y.impliedApy)} vs ${y.borrowAsset} Borrow ${formatPct(y.borrowApy)} (${y.daysToMaturity.toFixed(0)}d left)`,
+        impliedApy: y.impliedApy,
+        borrowApy: y.borrowApy,
+        loop3xNetApr: y.loop3xNetApr,
+        liquidityUsd: y.liquidityUsd,
+        utilizationPct: y.morphoUtilizationPct,
+        daysToMaturity: y.daysToMaturity,
+        riskLevel: y.riskLevel,
+        url: y.pendleUrl
+      });
+    }
+  }
+
+  return matches;
+}
+
+function embedColorForAlert(alertItem) {
+  if (alertItem.kind === "LOOP_INVERTED" || alertItem.kind === "UTILIZATION_SPIKE") {
+    return 0xfb7185; // crimson danger
+  }
+  if (alertItem.riskLevel === "WATCH") return 0xf59e0b; // amber watch
+  return 0x2dd4bf; // precision teal
+}
+
+export function formatDiscordEmbed(alertItem, { isTest = false, baseUrl = BASE_URL } = {}) {
+  const prefix = isTest ? "[TEST] " : "";
+  const fields = [];
+  if (alertItem.impliedApy !== null && alertItem.impliedApy !== undefined) {
+    fields.push({
+      name: "PT Fixed / Borrow APY",
+      value: `**${formatPct(alertItem.impliedApy)}** / ${formatPct(alertItem.borrowApy)}`,
+      inline: true
+    });
+  } else {
+    fields.push({
+      name: "Borrow APY / Utilization",
+      value: `**${formatPct(alertItem.borrowApy)}** · **${Number(alertItem.utilizationPct || 0).toFixed(1)}%**`,
+      inline: true
+    });
+  }
+  if (alertItem.loop3xNetApr !== null && alertItem.loop3xNetApr !== undefined) {
+    fields.push({
+      name: "Est. 3× Loop Net APR",
+      value: `**${formatSignedPct(alertItem.loop3xNetApr)}**`,
+      inline: true
+    });
+  }
+  fields.push({
+    name: "Liquidity / Risk",
+    value: `${formatUsd(alertItem.liquidityUsd)} · **${alertItem.riskLevel}**`,
+    inline: true
+  });
+
+  return {
+    username: "LoopGuard Alerts",
+    embeds: [
+      {
+        title: `${prefix}${alertItem.title}`,
+        url: baseUrl,
+        description: `${alertItem.summary}\n[Open LoopGuard Desk](${baseUrl})`,
+        color: embedColorForAlert(alertItem),
+        fields,
+        footer: {
+          text: "LoopGuard · Read-only Pendle PT & Morpho risk analytics · Not financial advice"
+        },
+        timestamp: new Date().toISOString()
+      }
+    ]
+  };
+}
+
+export function formatTelegramHtml(alertItem, { isTest = false, publicChannel = false, baseUrl = BASE_URL } = {}) {
+  const prefix = isTest ? "[TEST] " : "";
+  const cta = publicChannel
+    ? `\n\n<a href="${escapeHtml(baseUrl)}">Unlock Pro 5-min PT & utilization alerts ($9/7d USDC) → LoopGuard</a>`
+    : `\n<a href="${escapeHtml(baseUrl)}">Open LoopGuard Desk</a>`;
+  const loopLine =
+    alertItem.loop3xNetApr !== null && alertItem.loop3xNetApr !== undefined
+      ? `Est. 3× Loop Net: <b>${escapeHtml(formatSignedPct(alertItem.loop3xNetApr))}</b> · `
+      : "";
+  const utilLine =
+    alertItem.utilizationPct !== null && alertItem.utilizationPct !== undefined
+      ? `Util: <b>${Number(alertItem.utilizationPct).toFixed(1)}%</b> · `
+      : "";
+
+  return (
+    `<b>${escapeHtml(prefix)}${escapeHtml(alertItem.title)}</b>\n` +
+    `${escapeHtml(alertItem.summary)}\n` +
+    `${loopLine}${utilLine}Depth: <b>${escapeHtml(formatUsd(alertItem.liquidityUsd))}</b> · Risk: <b>${escapeHtml(alertItem.riskLevel)}</b>` +
+    cta
+  );
+}
+
+async function sendDiscordWebhook(webhookUrl, alertItem, { isTest = false, baseUrl = BASE_URL } = {}) {
+  if (!DISCORD_WEBHOOK_RE.test(webhookUrl)) {
+    return { channel: "discord", delivered: false, httpStatus: null, error: "blocked_webhook_url" };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await globalThis.fetch(webhookUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT
+      },
+      body: JSON.stringify(formatDiscordEmbed(alertItem, { isTest, baseUrl })),
+      signal: controller.signal
+    });
+    return {
+      channel: "discord",
+      delivered: res.ok,
+      httpStatus: res.status,
+      ...(res.ok ? {} : { error: `Discord HTTP ${res.status}` })
+    };
+  } catch (error) {
+    return {
+      channel: "discord",
+      delivered: false,
+      httpStatus: null,
+      error: String(error?.message || error).slice(0, 160)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendTelegramMessage(botToken, chatId, html) {
+  if (!botToken) {
+    return {
+      channel: "telegram",
+      delivered: false,
+      httpStatus: null,
+      error: "telegram_bot_not_configured"
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await globalThis.fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT
+      },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: html,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      }),
+      signal: controller.signal
+    });
+    return {
+      channel: "telegram",
+      delivered: res.ok,
+      httpStatus: res.status,
+      ...(res.ok ? {} : { error: `Telegram HTTP ${res.status}` })
+    };
+  } catch (error) {
+    return {
+      channel: "telegram",
+      delivered: false,
+      httpStatus: null,
+      error: String(error?.message || error).slice(0, 160)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchAlertToSubscriber(sub, alertItem, env, { isTest = false } = {}) {
+  const baseUrl = env.PUBLIC_BASE_URL || BASE_URL;
+  const results = [];
+  if (sub.discordWebhookUrl) {
+    results.push(await sendDiscordWebhook(sub.discordWebhookUrl, alertItem, { isTest, baseUrl }));
+  }
+  if (sub.telegramChatId) {
+    const html = formatTelegramHtml(alertItem, { isTest, publicChannel: false, baseUrl });
+    results.push(await sendTelegramMessage(env.LOOPGUARD_TG_BOT_TOKEN, sub.telegramChatId, html));
+  }
+  return results;
+}
+
+async function handleGetProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  const raw = await kvGet(env, `${ALERT_SUB_PREFIX}${subId}`);
+  let alert = null;
+  if (raw) {
+    try {
+      alert = JSON.parse(raw);
+    } catch {
+      alert = null;
+    }
+  }
+  return jsonResponse({
+    ok: true,
+    subId,
+    configured: Boolean(alert),
+    storage: storageMode(env),
+    telegramBotAvailable: Boolean(env.LOOPGUARD_TG_BOT_TOKEN),
+    expiresAt: new Date(auth.payload.exp * 1000).toISOString(),
+    alert
+  });
+}
+
+async function handleSaveProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
+  }
+
+  const validated = validateAlertInput(body);
+  if (!validated.ok) {
+    return errorResponse(validated.status, validated.code, validated.message);
+  }
+
+  const subId = await deriveSubId(auth.key);
+  const now = nowSec();
+  const ttl = Math.max(60, auth.payload.exp - now);
+  const record = {
+    subId,
+    ...validated.config,
+    tier: auth.payload.t,
+    exp: auth.payload.exp,
+    updatedAt: now
+  };
+  await kvPut(env, `${ALERT_SUB_PREFIX}${subId}`, record, { expirationTtl: ttl });
+
+  return jsonResponse({
+    ok: true,
+    subId,
+    configured: true,
+    storage: storageMode(env),
+    telegramBotAvailable: Boolean(env.LOOPGUARD_TG_BOT_TOKEN),
+    expiresAt: new Date(auth.payload.exp * 1000).toISOString(),
+    alert: record
+  });
+}
+
+async function handleDeleteProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  await kvDelete(env, `${ALERT_SUB_PREFIX}${subId}`);
+  return jsonResponse({
+    ok: true,
+    subId,
+    deleted: true,
+    storage: storageMode(env)
+  });
+}
+
+async function handleTestProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  const raw = await kvGet(env, `${ALERT_SUB_PREFIX}${subId}`);
+  if (!raw) {
+    return errorResponse(
+      404,
+      "alert_not_configured",
+      "Save a Discord webhook URL or Telegram chat ID via POST /api/pro/alerts before sending a test alert."
+    );
+  }
+
+  let sub;
+  try {
+    sub = JSON.parse(raw);
+  } catch {
+    return errorResponse(500, "corrupt_alert_config", "Stored alert config could not be read.");
+  }
+
+  const testItem = {
+    kind: "HIGH_PT_LOOP",
+    dedupId: `test:${subId}:${nowSec()}`,
+    chain: "ethereum",
+    chainLabel: "Ethereum",
+    title: "PT LOOP · apyUSD (Ethereum) · 33.01% 3× Net",
+    summary: "PT Fixed 16.15% vs apxUSD Borrow 7.72% · Morpho utilization 90.0% (kink watch)",
+    impliedApy: 16.15,
+    borrowApy: 7.72,
+    loop3xNetApr: 33.01,
+    liquidityUsd: 2_588_543,
+    utilizationPct: 90.0,
+    daysToMaturity: 60,
+    riskLevel: "DANGER",
+    url: BASE_URL
+  };
+
+  const results = await dispatchAlertToSubscriber(sub, testItem, env, { isTest: true });
+  const delivered = results.some((r) => r.delivered);
+  const primary = results.find((r) => r.delivered) || results[0] || { httpStatus: null };
+
+  return jsonResponse(
+    {
+      ok: delivered,
+      subId,
+      delivered,
+      httpStatus: primary.httpStatus ?? null,
+      results
+    },
+    delivered ? 200 : 502
+  );
+}
+
+export async function scheduled(event = {}, env = {}, ctx = {}) {
+  const now = nowSec();
+  const baseUrl = env.PUBLIC_BASE_URL || BASE_URL;
+  const summary = {
+    ok: true,
+    now,
+    storage: storageMode(env),
+    subscribersChecked: 0,
+    alertsSent: 0,
+    alertsDeduped: 0,
+    publicChannelPosted: false
+  };
+
+  let snapshot;
+  try {
+    snapshot = await loadSnapshot(env);
+  } catch (error) {
+    return {
+      ...summary,
+      ok: false,
+      error: String(error?.message || error)
+    };
+  }
+
+  const subKeys = await kvListKeys(env, ALERT_SUB_PREFIX);
+  for (const key of subKeys) {
+    const raw = await kvGet(env, key);
+    if (!raw) continue;
+    let sub;
+    try {
+      sub = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!sub || sub.enabled === false) continue;
+    if (Number.isFinite(sub.exp) && sub.exp <= now) continue;
+
+    summary.subscribersChecked += 1;
+    const matches = collectMatchingAlerts(snapshot, sub);
+    let sentForSub = 0;
+
+    for (const item of matches) {
+      if (sentForSub >= MAX_ALERTS_PER_SUB_PER_TICK) break;
+      const dedupKey = `${ALERT_SEEN_PREFIX}${sub.subId}:${item.dedupId}`;
+      if (await kvGet(env, dedupKey)) {
+        summary.alertsDeduped += 1;
+        continue;
+      }
+
+      const results = await dispatchAlertToSubscriber(sub, item, env, { isTest: false });
+      if (results.some((r) => r.delivered)) {
+        await kvPut(env, dedupKey, String(now), { expirationTtl: SEEN_TTL_SECONDS });
+        summary.alertsSent += 1;
+        sentForSub += 1;
+      }
+    }
+  }
+
+  // Optional public Telegram alpha funnel channel (<= 1 post per 60 min)
+  if (env.LOOPGUARD_TG_BOT_TOKEN && env.PUBLIC_TG_CHANNEL_ID) {
+    const lastTs = Number((await kvGet(env, PUBLIC_CHANNEL_LAST_TS_KEY)) || 0);
+    if (now - lastTs >= PUBLIC_CHANNEL_COOLDOWN_SECONDS) {
+      const topLoop = snapshot.yields.find(
+        (y) => !y.isInverted && y.liquidityUsd >= 500_000 && y.loop3xNetApr >= 20
+      );
+      const topDangerUtil = snapshot.utilizationRisks.find(
+        (m) => m.supplyUsd >= 1_000_000 && m.utilizationPct >= 90
+      );
+      const candidate = topLoop
+        ? {
+            kind: "HIGH_PT_LOOP",
+            dedupId: `loop:${topLoop.id}`,
+            title: `PT LOOP · ${topLoop.name} (${topLoop.chainLabel}) · ${formatPct(topLoop.loop3xNetApr)} 3× Net`,
+            summary: `PT Fixed ${formatPct(topLoop.impliedApy)} vs ${topLoop.borrowAsset} Borrow ${formatPct(topLoop.borrowApy)} (${topLoop.daysToMaturity.toFixed(0)}d left)`,
+            loop3xNetApr: topLoop.loop3xNetApr,
+            liquidityUsd: topLoop.liquidityUsd,
+            utilizationPct: topLoop.morphoUtilizationPct,
+            riskLevel: topLoop.riskLevel
+          }
+        : topDangerUtil
+          ? {
+              kind: "UTILIZATION_SPIKE",
+              dedupId: `util:${topDangerUtil.id}`,
+              title: `UTILIZATION SPIKE · ${topDangerUtil.pair} (${topDangerUtil.chainLabel})`,
+              summary: `Morpho utilization ${topDangerUtil.utilizationPct.toFixed(1)}% · Borrow ${formatPct(topDangerUtil.borrowApy)}`,
+              loop3xNetApr: null,
+              liquidityUsd: topDangerUtil.supplyUsd,
+              utilizationPct: topDangerUtil.utilizationPct,
+              riskLevel: "DANGER"
+            }
+          : null;
+
+      if (candidate) {
+        const pubSeenKey = `${PUBLIC_SEEN_PREFIX}${candidate.dedupId}`;
+        if (!(await kvGet(env, pubSeenKey))) {
+          const html = formatTelegramHtml(candidate, {
+            isTest: false,
+            publicChannel: true,
+            baseUrl
+          });
+          const res = await sendTelegramMessage(
+            env.LOOPGUARD_TG_BOT_TOKEN,
+            env.PUBLIC_TG_CHANNEL_ID,
+            html
+          );
+          if (res.delivered) {
+            await kvPut(env, PUBLIC_CHANNEL_LAST_TS_KEY, String(now), {
+              expirationTtl: PUBLIC_CHANNEL_COOLDOWN_SECONDS
+            });
+            await kvPut(env, pubSeenKey, String(now), { expirationTtl: SEEN_TTL_SECONDS });
+            summary.publicChannelPosted = true;
+          }
+        }
+      }
+    }
+  }
+
+  return summary;
+}
+
+/* ------------------------------------------------------------------ */
+/* Yield & Risk Feed Endpoints (Free top-12 & Pro top-100 + CSV)       */
+/* ------------------------------------------------------------------ */
+
+function intParam(value, fallback, min, max) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function boolParam(value) {
+  return value === true || value === "true" || value === "1";
+}
+
+function csvCell(value) {
+  const str = String(value ?? "");
+  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+function csvResponse(yields) {
+  const headers = [
+    "chain",
+    "pool",
+    "expiry_date",
+    "days_to_maturity",
+    "pt_fixed_apy_pct",
+    "underlying_apy_pct",
+    "fixed_minus_underlying_pct",
+    "borrow_apy_pct",
+    "borrow_asset",
+    "borrow_source",
+    "loop_1x_spread_pct",
+    "loop_3x_net_apr_pct",
+    "loop_5x_net_apr_pct",
+    "liquidity_usd",
+    "morpho_utilization_pct",
+    "morpho_lltv_pct",
+    "risk_level",
+    "risk_flags",
+    "yield_score",
+    "market_address",
+    "pt_address"
+  ];
+  const lines = [headers.join(",")];
+  for (const y of yields) {
+    lines.push(
+      [
+        y.chain,
+        y.name,
+        y.expiryDate,
+        y.daysToMaturity,
+        y.impliedApy,
+        y.underlyingApy,
+        y.fixedMinusUnderlyingSpread,
+        y.borrowApy,
+        y.borrowAsset,
+        y.borrowSource,
+        y.loopSpread1x,
+        y.loop3xNetApr,
+        y.loop5xNetApr,
+        y.liquidityUsd,
+        y.morphoUtilizationPct ?? "",
+        y.morphoLltvPct ?? "",
+        y.riskLevel,
+        (y.riskFlags || []).join("|"),
+        y.yieldScore,
+        y.marketAddress,
+        y.ptAddress
+      ]
+        .map(csvCell)
+        .join(",")
+    );
+  }
+  return new Response(`${lines.join("\n")}\n`, {
+    status: 200,
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": 'attachment; filename="loopguard-pt-yields.csv"',
+      "cache-control": "no-store",
+      ...CORS
+    }
+  });
+}
+
+async function handleYields(request, env, { pro = false } = {}) {
+  let auth = null;
+  if (pro) {
+    auth = await authenticate(request, env);
+    if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+  }
+
+  let snapshot;
+  try {
+    snapshot = await getSnapshot(env);
+  } catch (error) {
+    return errorResponse(
+      502,
+      "upstream_unavailable",
+      "Public Pendle v2 / Morpho Blue APIs are temporarily unavailable. Try again shortly.",
+      { detail: String(error?.message || error) }
+    );
+  }
+
+  const url = new URL(request.url);
+  const sp = url.searchParams;
+  const chain = String(sp.get("chain") || "all").trim().toLowerCase();
+  const minLiqParam = sp.get("minLiquidityUsd");
+  const minLiquidityUsd =
+    minLiqParam !== null && minLiqParam !== "" && Number.isFinite(Number(minLiqParam))
+      ? Math.max(0, Number(minLiqParam))
+      : DEFAULT_MIN_LIQUIDITY_USD;
+  const minApyParam = sp.get("minApy");
+  const minApy =
+    minApyParam !== null && minApyParam !== "" && Number.isFinite(Number(minApyParam))
+      ? Number(minApyParam)
+      : -999;
+  const minLoop3x = pro ? sp.get("minLoop3x") : null;
+  const risk = String(sp.get("risk") || "all").trim().toUpperCase();
+  const directOnly = boolParam(sp.get("directOnly"));
+  const search = String(sp.get("search") || sp.get("q") || "").trim();
+
+  const filtered = filterYields(snapshot.yields, {
+    chain,
+    minLiquidityUsd,
+    minApy,
+    minLoop3x,
+    risk,
+    directOnly,
+    search
+  });
+  const limit = pro ? intParam(sp.get("limit"), 100, 1, 100) : intParam(sp.get("limit"), 12, 1, 12);
+  const slice = filtered.slice(0, limit);
+
+  if (pro && sp.get("format") === "csv") {
+    return csvResponse(slice);
+  }
+
+  const utilPool =
+    chain && chain !== "all"
+      ? snapshot.utilizationRisks.filter((m) => m.chain === chain)
+      : snapshot.utilizationRisks;
+  const utilLimit = pro ? 40 : 8;
+  const utilizationWatch = utilPool.slice(0, utilLimit);
+
+  const response = {
+    ok: true,
+    tier: pro ? auth.payload.t : "free",
+    fetchedAt: snapshot.fetchedAt,
+    chainsLive: snapshot.chainsLive,
+    chainHealth: snapshot.chainHealth,
+    stats: snapshot.stats,
+    model: snapshot.model,
+    benchmarks: snapshot.benchmarks,
+    filters: {
+      chain,
+      minLiquidityUsd,
+      ...(minApy > -999 ? { minApy } : {}),
+      ...(pro && minLoop3x !== null && minLoop3x !== "" ? { minLoop3x: Number(minLoop3x) } : {}),
+      ...(risk && risk !== "ALL" ? { risk } : {}),
+      ...(directOnly ? { directOnly: true } : {}),
+      ...(search ? { search } : {})
+    },
+    totalMatched: filtered.length,
+    count: slice.length,
+    yields: slice,
+    utilizationWatchCount: utilPool.length,
+    utilizationWatch
+  };
+
+  if (pro) {
+    response.key = {
+      tier: auth.payload.t,
+      expiresAt: new Date(auth.payload.exp * 1000).toISOString()
+    };
+  } else {
+    response.upgrade = {
+      message:
+        "Pro unlocks up to 100 Pendle PT loop pools, full Morpho utilization matrix, CSV export, and 5-minute Discord/Telegram alerts.",
+      plans: PLANS,
+      activateEndpoint: "POST /api/activate"
+    };
+  }
+
+  return jsonResponse(response, 200, {
+    "cache-control": pro ? "no-store" : "public, max-age=20"
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Streamable HTTP MCP 2025-03-26 Server (3 Tools)                     */
+/* ------------------------------------------------------------------ */
+
+const MCP_TOOLS = [
+  {
+    name: "get_pendle_pt_yields",
+    description:
+      "FREE: Returns top 12 live Pendle PT fixed-yield & leveraged 3x/5x loop opportunities across Ethereum, Base, and Arbitrum with implied fixed APY, underlying APY, Morpho borrow cost, liquidity, days to maturity, yieldScore, and risk flags.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chain: {
+          type: "string",
+          enum: ["all", "ethereum", "base", "arbitrum"],
+          description: "Filter by chain (default 'all')."
+        },
+        minLiquidityUsd: {
+          type: "number",
+          description: "Minimum Pendle pool liquidity in USD (default 100000)."
+        },
+        minApy: {
+          type: "number",
+          description: "Minimum PT implied fixed APY %."
+        },
+        directOnly: {
+          type: "boolean",
+          description: "If true, only return PT pools with an exact direct Morpho Blue PT collateral market."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 12,
+          description: "Max pools to return (1–12, default 12)."
+        }
+      }
+    }
+  },
+  {
+    name: "get_lending_utilization_risks",
+    description:
+      "FREE: Returns live Morpho Blue lending markets on Ethereum, Base, and Arbitrum approaching or breaching the utilization kink (>=80% watch, >=88% danger) with live borrow APY, LLTV, supply USD, and available liquidity.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chain: {
+          type: "string",
+          enum: ["all", "ethereum", "base", "arbitrum"],
+          description: "Filter by chain (default 'all')."
+        },
+        minUtilization: {
+          type: "number",
+          description: "Minimum utilization percentage (default 80; >=88 flags DANGER)."
+        },
+        minSupplyUsd: {
+          type: "number",
+          description: "Minimum market supply depth in USD (default 100000)."
+        },
+        ptOnly: {
+          type: "boolean",
+          description: "If true, filter strictly to Pendle PT collateral markets on Morpho Blue."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 25,
+          description: "Max markets to return (1–25, default 12)."
+        }
+      }
+    }
+  },
+  {
+    name: "get_pro_loop_opportunities",
+    description:
+      "PRO: Returns up to 100 Pendle PT fixed-yield & leveraged 3x/5x loop pools plus up to 40 Morpho utilization stress markets with full filters. Requires a LoopGuard Pro key (Authorization: Bearer loop_... or arguments.apiKey).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        apiKey: {
+          type: "string",
+          description: "LoopGuard Pro Bearer key (loop_...). Optional if sent via Authorization header."
+        },
+        chain: {
+          type: "string",
+          enum: ["all", "ethereum", "base", "arbitrum"],
+          description: "Filter by chain."
+        },
+        minLiquidityUsd: { type: "number", description: "Minimum Pendle pool liquidity in USD (default 100000)." },
+        minApy: { type: "number", description: "Minimum PT implied fixed APY %." },
+        minLoop3x: { type: "number", description: "Minimum estimated 3x loop net APR %." },
+        risk: { type: "string", enum: ["ALL", "SAFE", "WATCH", "DANGER"], description: "Filter by risk level." },
+        directOnly: { type: "boolean", description: "Only PT pools with direct Morpho PT collateral markets." },
+        search: { type: "string", description: "Pool or asset substring filter." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max rows (1–100, default 50)." }
+      }
+    }
+  }
+];
+
+function mcpOk(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+
+function mcpErr(id, code, message, data) {
+  const error = { code, message };
+  if (data !== undefined) error.data = data;
+  return { jsonrpc: "2.0", id, error };
+}
+
+function mcpToolResult(payload, isError = false) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+    isError
+  };
+}
+
+async function mcpHandle(message, request, env) {
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    return mcpErr(null, -32600, "Invalid Request");
+  }
+  const { id = null, method, params = {} } = message;
+
+  if (method === "notifications/initialized") return null;
+  if (method === "initialize") {
+    return mcpOk(id, {
+      protocolVersion: "2025-03-26",
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: SERVICE, version: VERSION },
+      instructions:
+        "LoopGuard monitors live Pendle v2 PT fixed yields across Ethereum, Base, and Arbitrum paired with Morpho Blue borrow APY & utilization kink risks. Use get_pendle_pt_yields and get_lending_utilization_risks for free, or get_pro_loop_opportunities with a LoopGuard Pro key."
+    });
+  }
+  if (method === "ping") return mcpOk(id, {});
+  if (method === "tools/list") return mcpOk(id, { tools: MCP_TOOLS });
+
+  if (method === "tools/call") {
+    const name = params?.name;
+    const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+    if (
+      name !== "get_pendle_pt_yields" &&
+      name !== "get_lending_utilization_risks" &&
+      name !== "get_pro_loop_opportunities"
+    ) {
+      return mcpErr(id, -32602, `Unknown tool: ${String(name)}`);
+    }
+
+    let snapshot;
+    try {
+      snapshot = await getSnapshot(env);
+    } catch {
+      return mcpErr(id, -32603, "Pendle / Morpho yield data is temporarily unavailable.");
+    }
+
+    if (name === "get_pendle_pt_yields") {
+      const chain = String(args.chain || "all").toLowerCase();
+      const minLiquidityUsd =
+        args.minLiquidityUsd !== undefined && args.minLiquidityUsd !== null && Number.isFinite(Number(args.minLiquidityUsd))
+          ? Math.max(0, Number(args.minLiquidityUsd))
+          : DEFAULT_MIN_LIQUIDITY_USD;
+      const minApy = Number.isFinite(Number(args.minApy)) ? Number(args.minApy) : -999;
+      const directOnly = boolParam(args.directOnly);
+      const limit = intParam(args.limit, 12, 1, 12);
+      const yields = filterYields(snapshot.yields, {
+        chain,
+        minLiquidityUsd,
+        minApy,
+        directOnly
+      }).slice(0, limit);
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          fetchedAt: snapshot.fetchedAt,
+          chainsLive: snapshot.chainsLive,
+          count: yields.length,
+          stats: snapshot.stats,
+          yields
+        })
+      );
+    }
+
+    if (name === "get_lending_utilization_risks") {
+      const chain = String(args.chain || "all").toLowerCase();
+      const minUtilization =
+        args.minUtilization !== undefined && args.minUtilization !== null && Number.isFinite(Number(args.minUtilization))
+          ? clamp(Number(args.minUtilization), 0, 100)
+          : UTILIZATION_WATCH_PCT;
+      const minSupplyUsd =
+        args.minSupplyUsd !== undefined && args.minSupplyUsd !== null && Number.isFinite(Number(args.minSupplyUsd))
+          ? Math.max(0, Number(args.minSupplyUsd))
+          : 100_000;
+      const ptOnly = boolParam(args.ptOnly);
+      const limit = intParam(args.limit, 12, 1, 25);
+
+      const markets = buildUtilizationRisks(snapshot.morphoMarkets, {
+        minSupplyUsd,
+        minUtilization
+      })
+        .filter((m) => (chain === "all" ? true : m.chain === chain))
+        .filter((m) => (ptOnly ? m.isPtCollateral : true))
+        .slice(0, limit);
+
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          fetchedAt: snapshot.fetchedAt,
+          thresholds: {
+            watchPct: UTILIZATION_WATCH_PCT,
+            dangerPct: UTILIZATION_DANGER_PCT
+          },
+          count: markets.length,
+          markets
+        })
+      );
+    }
+
+    // get_pro_loop_opportunities
+    const header = request.headers.get("authorization") || "";
+    const headerKey = header.match(/^Bearer\s+(loop_[A-Za-z0-9_\-.]+)$/i)?.[1];
+    const token = headerKey || String(args.apiKey || "");
+    if (!token) {
+      return mcpErr(
+        id,
+        -32001,
+        "A LoopGuard Pro key is required. Send Authorization: Bearer loop_... or pass arguments.apiKey."
+      );
+    }
+    if (!env.SIGNING_SECRET) {
+      return mcpErr(id, -32603, "Pro auth is not configured on this deployment.");
+    }
+    const verified = await verifyKey(token, env.SIGNING_SECRET);
+    if (!verified.ok) {
+      return mcpErr(
+        id,
+        -32002,
+        verified.reason === "expired"
+          ? "This LoopGuard key has expired."
+          : "This LoopGuard key is invalid or tampered."
+      );
+    }
+
+    const chain = String(args.chain || "all").toLowerCase();
+    const minLiquidityUsd =
+      args.minLiquidityUsd !== undefined && args.minLiquidityUsd !== null && Number.isFinite(Number(args.minLiquidityUsd))
+        ? Math.max(0, Number(args.minLiquidityUsd))
+        : DEFAULT_MIN_LIQUIDITY_USD;
+    const minApy = Number.isFinite(Number(args.minApy)) ? Number(args.minApy) : -999;
+    const minLoop3x =
+      args.minLoop3x !== undefined && args.minLoop3x !== null ? Number(args.minLoop3x) : null;
+    const risk = String(args.risk || "ALL").toUpperCase();
+    const directOnly = boolParam(args.directOnly);
+    const search = args.search ? String(args.search) : "";
+    const limit = intParam(args.limit, 50, 1, 100);
+
+    const yields = filterYields(snapshot.yields, {
+      chain,
+      minLiquidityUsd,
+      minApy,
+      minLoop3x,
+      risk,
+      directOnly,
+      search
+    }).slice(0, limit);
+
+    const utilizationWatch = snapshot.utilizationRisks
+      .filter((m) => (chain === "all" ? true : m.chain === chain))
+      .slice(0, 40);
+
+    return mcpOk(
+      id,
+      mcpToolResult({
+        tier: verified.payload.t,
+        fetchedAt: snapshot.fetchedAt,
+        chainsLive: snapshot.chainsLive,
+        count: yields.length,
+        key: {
+          tier: verified.payload.t,
+          expiresAt: new Date(verified.payload.exp * 1000).toISOString()
+        },
+        model: snapshot.model,
+        yields,
+        utilizationWatch
+      })
+    );
+  }
+
+  return mcpErr(id, -32601, `Method not found: ${String(method)}`);
+}
+
+async function handleMcp(request, env) {
+  let body;
+  try {
+    body = await readJson(request);
+  } catch {
+    return jsonResponse(mcpErr(null, -32700, "Parse error"), 400);
+  }
+  if (Array.isArray(body)) {
+    const results = await Promise.all(body.map((message) => mcpHandle(message, request, env)));
+    const cleaned = results.filter((result) => result !== null);
+    if (!cleaned.length) return new Response(null, { status: 202, headers: CORS });
+    return jsonResponse(cleaned);
+  }
+  const result = await mcpHandle(body, request, env);
+  if (result === null) return new Response(null, { status: 202, headers: CORS });
+  return jsonResponse(result);
+}
+
+/* ------------------------------------------------------------------ */
+/* Discovery Documents                                                 */
+/* ------------------------------------------------------------------ */
+
+const OPENAPI = {
+  openapi: "3.1.0",
+  info: {
+    title: "LoopGuard API",
+    version: VERSION,
+    description:
+      "Pendle v2 PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar across Ethereum, Base, and Arbitrum. Zero KYC, self-serve Base/Solana USDC Pro passes ($9/7d, $25/30d), Discord/Telegram push alerts, and free MCP server."
+  },
+  servers: [{ url: BASE_URL }],
+  paths: {
+    "/api/health": {
+      get: { summary: "Service health, supported chains, storage mode, alerts config, and pricing" }
+    },
+    "/api/yields": {
+      get: {
+        summary: "Free top-12 Pendle PT fixed yields/loops + top-8 Morpho utilization stress markets",
+        parameters: [
+          { name: "chain", in: "query", schema: { type: "string", enum: ["all", "ethereum", "base", "arbitrum"] } },
+          { name: "minLiquidityUsd", in: "query", schema: { type: "number", default: 100000 } },
+          { name: "minApy", in: "query", schema: { type: "number" } },
+          { name: "risk", in: "query", schema: { type: "string", enum: ["ALL", "SAFE", "WATCH", "DANGER"] } },
+          { name: "directOnly", in: "query", schema: { type: "boolean", default: false } },
+          { name: "search", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer", maximum: 12 } }
+        ]
+      }
+    },
+    "/api/pro/yields": {
+      get: {
+        summary: "Pro top-100 Pendle PT loop pools, top-40 Morpho utilization stress markets, and CSV export",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "chain", in: "query", schema: { type: "string", enum: ["all", "ethereum", "base", "arbitrum"] } },
+          { name: "minLiquidityUsd", in: "query", schema: { type: "number", default: 100000 } },
+          { name: "minApy", in: "query", schema: { type: "number" } },
+          { name: "minLoop3x", in: "query", schema: { type: "number" } },
+          { name: "risk", in: "query", schema: { type: "string", enum: ["ALL", "SAFE", "WATCH", "DANGER"] } },
+          { name: "directOnly", in: "query", schema: { type: "boolean" } },
+          { name: "search", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer", maximum: 100 } },
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"] } }
+        ]
+      }
+    },
+    "/api/activate": {
+      post: {
+        summary: "Verify on-chain Base or Solana USDC payment ($9=7d, $25=30d) and mint stateless Pro key"
+      }
+    },
+    "/api/pro/alerts": {
+      get: { summary: "Read Pro Discord/Telegram push alert subscription", security: [{ bearerAuth: [] }] },
+      post: { summary: "Save Pro Discord/Telegram push alert subscription", security: [{ bearerAuth: [] }] },
+      delete: { summary: "Delete Pro push alert subscription", security: [{ bearerAuth: [] }] }
+    },
+    "/api/pro/alerts/test": {
+      post: { summary: "Dispatch a live test alert to configured Discord/Telegram destination", security: [{ bearerAuth: [] }] }
+    },
+    "/mcp": {
+      post: { summary: "Streamable HTTP MCP 2025-03-26 JSON-RPC endpoint (3 tools)" }
+    }
+  },
+  components: {
+    securitySchemes: {
+      bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "loop_<payload>.<sig>" }
+    }
+  }
+};
+
+const LLMS_TXT = `# LoopGuard (${BASE_URL})
+
+Pendle PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar across Ethereum, Base, and Arbitrum.
+
+## Live Public Sources (Zero API Key)
+- Pendle v2 Active Markets: Ethereum (1), Base (8453), Arbitrum (42161)
+- Morpho Blue GraphQL: Live borrow APY, LLTV, supply USD, liquidity USD, and utilization across Ethereum, Base, and Arbitrum
+
+## Quantitative Loop & Risk Model
+- Leveraged PT-Loop Net APR: loopNetApr(L) = L * ptFixedApy - (L - 1) * borrowApy (3x & 5x)
+- Risk Flags: UTILIZATION_SPIKE (>=88%), UTILIZATION_WATCH (>=80%), LOOP_INVERTED (borrowApy > ptFixedApy), MATURITY_SOON (<14 days), LOW_LIQUIDITY (<$100k)
+- Risk Levels: SAFE, WATCH, DANGER + deterministic 0-100 yieldScore
+
+## Endpoints
+- GET ${BASE_URL}/ — Live dark-precision LoopGuard dashboard
+- GET ${BASE_URL}/api/health — Service health, chains, storage mode, alerts config
+- GET ${BASE_URL}/api/yields — Free top-12 PT loops + top-8 Morpho utilization watch markets
+- GET ${BASE_URL}/api/pro/yields — Pro top-100 PT loops + top-40 utilization markets + ?format=csv (Bearer loop_...)
+- POST ${BASE_URL}/api/activate — Self-serve Base/Solana USDC pass activation ($9/7d, $25/30d; zero KYC)
+- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro Discord Webhook & Telegram push alerts (5-min cron, 6h dedup)
+- POST ${BASE_URL}/api/pro/alerts/test — Send live test alert
+- POST ${BASE_URL}/mcp — Free Streamable HTTP MCP 2025-03-26 server
+
+## MCP Tools (${BASE_URL}/mcp)
+1. get_pendle_pt_yields (FREE) — Top 12 Pendle PT fixed yields & 3x/5x loop net APRs
+2. get_lending_utilization_risks (FREE) — Morpho Blue utilization spike & borrow-rate watch
+3. get_pro_loop_opportunities (PRO) — Full top-100 loop matrix & top-40 utilization watch
+
+## USDC Payment Addresses (Zero KYC)
+- Base USDC (${USDC_BASE}): ${PAY_BASE}
+- Solana USDC (${USDC_SOL}): ${PAY_SOL}
+- Pricing: $9 USDC = 7-Day Pass | $25 USDC = 30-Day Pro Pass
+`;
+
+const ROBOTS_TXT = `User-agent: *
+Allow: /
+Sitemap: ${BASE_URL}/sitemap.xml
+`;
+
+const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>${BASE_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>
+  <url><loc>${BASE_URL}/openapi.json</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>${BASE_URL}/llms.txt</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>${BASE_URL}/server.json</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+</urlset>
+`;
+
+const SERVER_JSON = {
+  $schema: "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  name: "io.github.adityawirawan002/loopguard",
+  description: "Pendle PT fixed-yield, leveraged loop APR, and DeFi utilization risk radar API & MCP.",
+  version: VERSION,
+  websiteUrl: BASE_URL,
+  remotes: [
+    {
+      type: "streamable-http",
+      url: `${BASE_URL}/mcp`
+    }
+  ]
+};
+
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#080a0c"/><rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="#2dd4bf" stroke-width="2.5"/><path d="M20 18v28h24v-6H27V18z" fill="#2dd4bf"/><circle cx="44" cy="22" r="5" fill="#f59e0b"/></svg>`;
+
+/* ------------------------------------------------------------------ */
+/* Worker Fetch Router                                                 */
+/* ------------------------------------------------------------------ */
+
+const PAGE_HTML = "__PAGE_HTML__";
+
+export async function fetch(request, env = {}, ctx = {}) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS });
+  }
+
+  try {
+    if (path === "/" || path === "/index.html") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the dashboard.");
+      }
+      return new Response(PAGE_HTML, { status: 200, headers: HTML_HEADERS });
+    }
+
+    if (path === "/api" || path === "/api/") {
+      return jsonResponse({
+        ok: true,
+        service: SERVICE,
+        version: VERSION,
+        endpoints: {
+          health: "/api/health",
+          freeYields: "/api/yields",
+          proYields: "/api/pro/yields",
+          proAlerts: "/api/pro/alerts",
+          proAlertsTest: "POST /api/pro/alerts/test",
+          activate: "POST /api/activate",
+          mcp: "POST /mcp",
+          openapi: "/openapi.json",
+          llms: "/llms.txt",
+          serverJson: "/server.json"
+        }
+      });
+    }
+
+    if (path === "/api/health" || path === "/health") {
+      const kvBound = isKvBound(env);
+      return jsonResponse({
+        ok: true,
+        service: SERVICE,
+        version: VERSION,
+        now: new Date().toISOString(),
+        storage: storageMode(env),
+        chains: Object.values(CHAINS).map((c) => ({
+          id: c.id,
+          chainId: c.chainId,
+          label: c.label
+        })),
+        signingSecret: Boolean(env.SIGNING_SECRET),
+        replayProtection: kvBound,
+        alerts: {
+          enabled: true,
+          cron: "*/5 * * * *",
+          dedupHours: SEEN_TTL_SECONDS / 3600,
+          utilizationWatchPct: UTILIZATION_WATCH_PCT,
+          utilizationDangerPct: UTILIZATION_DANGER_PCT,
+          telegramConfigured: Boolean(env.LOOPGUARD_TG_BOT_TOKEN),
+          publicChannelConfigured: Boolean(env.LOOPGUARD_TG_BOT_TOKEN && env.PUBLIC_TG_CHANNEL_ID)
+        },
+        snapshotTtlSeconds: Number(env.SNAPSHOT_TTL_SECONDS || 45),
+        pricing: PLANS,
+        payment: {
+          base: { token: USDC_BASE, payTo: PAY_BASE },
+          solana: { mint: USDC_SOL, payTo: PAY_SOL }
+        },
+        disclosure:
+          "Public read-only Pendle v2 & Morpho Blue yield and utilization risk analytics. Not financial advice. No custody or execution."
+      });
+    }
+
+    if (path === "/api/yields") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for yields.");
+      }
+      return handleYields(request, env, { pro: false });
+    }
+
+    if (path === "/api/pro/yields") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for pro yields.");
+      }
+      return handleYields(request, env, { pro: true });
+    }
+
+    if (path === "/api/pro/alerts") {
+      if (request.method === "GET") return handleGetProAlerts(request, env);
+      if (request.method === "POST") return handleSaveProAlerts(request, env);
+      if (request.method === "DELETE") return handleDeleteProAlerts(request, env);
+      return errorResponse(405, "method_not_allowed", "Use GET, POST, or DELETE for alerts.");
+    }
+
+    if (path === "/api/pro/alerts/test") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to send a test alert.");
+      }
+      return handleTestProAlerts(request, env);
+    }
+
+    if (path === "/api/activate") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to activate a pass.");
+      }
+      return handleActivate(request, env);
+    }
+
+    if (path === "/mcp") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC.");
+      }
+      return handleMcp(request, env);
+    }
+
+    if (path === "/openapi.json") {
+      return jsonResponse(OPENAPI, 200, { "cache-control": "public, max-age=300" });
+    }
+    if (path === "/llms.txt") {
+      return textResponse(LLMS_TXT, "text/plain");
+    }
+    if (path === "/robots.txt") {
+      return textResponse(ROBOTS_TXT, "text/plain");
+    }
+    if (path === "/sitemap.xml") {
+      return textResponse(SITEMAP_XML, "application/xml");
+    }
+    if (path === "/server.json") {
+      return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });
+    }
+    if (path === "/favicon.svg") {
+      return new Response(FAVICON_SVG, {
+        status: 200,
+        headers: {
+          "content-type": "image/svg+xml",
+          "cache-control": "public, max-age=86400"
+        }
+      });
+    }
+
+    return errorResponse(404, "not_found", `No route for ${path}.`);
+  } catch (error) {
+    if (error?.status && error?.code) {
+      return errorResponse(error.status, error.code, error.message);
+    }
+    console.error("loopguard_unhandled", error?.stack || error?.message || String(error));
+    return errorResponse(500, "internal_error", "Unexpected error. Try again.");
+  }
+}
+
+export const exportsFetch = true;
+export const exportsScheduled = true;
+
+export default { fetch, scheduled };

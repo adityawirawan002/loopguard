@@ -1,0 +1,19 @@
+{
+  "name": "loopguard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LoopGuard — Pendle PT fixed-yield, leveraged DeFi loop APR, and Morpho lending utilization risk radar API, free MCP server, dark quant dashboard, and Discord/Telegram push alerts. Zero runtime dependencies.",
+  "license": "MIT",
+  "bin": {
+    "loopguard-mcp": "./bin/loopguard-mcp.mjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && NODE_OPTIONS=\"--no-network-family-autoselection --dns-result-order=ipv4first\" node --test test/loopguard.test.mjs",
+    "preview": "node scripts/serve.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

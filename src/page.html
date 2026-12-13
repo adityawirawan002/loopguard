@@ -1,0 +1,1203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LoopGuard — Pendle PT Fixed-Yield &amp; DeFi Lending Loop Radar</title>
+  <meta name="description" content="Real-time Pendle v2 PT fixed-yield scanner, 3x/5x leveraged DeFi loop Net APR calculator, and Morpho Blue lending utilization risk radar across Ethereum, Base, and Arbitrum. Free live feed &amp; MCP server; $9/$25 Base/Solana USDC Pro desk &amp; Discord/Telegram push alerts.">
+  <meta name="theme-color" content="#080a0c">
+  <meta property="og:title" content="LoopGuard — Pendle PT Fixed-Yield &amp; Lending Loop Radar">
+  <meta property="og:description" content="Track live Pendle PT implied fixed APY, 3x/5x Morpho loop spreads, utilization kink danger zones (>=88%), free MCP tools, and 5-minute Discord/Telegram alerts.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://yield.monis.dpdns.org/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <style>
+    :root{
+      --bg:#080a0c;
+      --panel:#0e1217;
+      --panel-2:#141a22;
+      --panel-3:#1a222c;
+      --line:#222c38;
+      --line-soft:rgba(255,255,255,.075);
+      --text:#eeece4;
+      --muted:#8d99a8;
+      --muted-2:#637080;
+      --teal:#2dd4bf;
+      --teal-dim:rgba(45,212,191,.13);
+      --amber:#f59e0b;
+      --amber-dim:rgba(245,158,11,.13);
+      --rose:#fb7185;
+      --rose-dim:rgba(251,113,133,.13);
+      --sky:#38bdf8;
+      --sky-dim:rgba(56,189,248,.13);
+      --serif:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,Georgia,serif;
+      --mono:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+      --sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    }
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    html{scroll-behavior:smooth;overflow-x:hidden}
+    body{
+      margin:0;
+      min-height:100vh;
+      overflow-x:hidden;
+      color:var(--text);
+      background:
+        radial-gradient(1100px 540px at 8% -12%,rgba(45,212,191,.09),transparent 60%),
+        radial-gradient(880px 460px at 94% -4%,rgba(245,158,11,.065),transparent 58%),
+        var(--bg);
+      font-family:var(--sans);
+      -webkit-font-smoothing:antialiased;
+      text-rendering:optimizeLegibility;
+    }
+    a{color:inherit}
+    button,input,select{font:inherit}
+    button{cursor:pointer}
+    ::selection{background:var(--teal);color:#041513}
+    .wrap{max-width:1320px;margin:0 auto;padding:0 24px}
+
+    /* Topbar */
+    .topbar{
+      position:sticky;top:0;z-index:50;
+      display:flex;align-items:center;justify-content:space-between;gap:14px;
+      padding:14px 24px;
+      border-bottom:1px solid var(--line-soft);
+      background:rgba(8,10,12,.86);
+      backdrop-filter:blur(16px);
+    }
+    .brand{
+      display:flex;align-items:center;gap:10px;text-decoration:none;
+      font-family:var(--mono);font-size:12px;letter-spacing:.2em;font-weight:700;
+      white-space:nowrap;
+    }
+    .brand-mark{
+      width:30px;height:30px;border-radius:8px;
+      background:var(--teal);color:#041513;
+      display:grid;place-items:center;
+      font-family:var(--serif);font-size:18px;font-weight:800;letter-spacing:0;
+      box-shadow:0 0 24px rgba(45,212,191,.24);
+      flex-shrink:0;
+    }
+    .nav{
+      display:flex;align-items:center;gap:22px;
+      font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
+    }
+    .nav a{text-decoration:none;transition:color .16s}
+    .nav a:hover{color:var(--teal)}
+    .top-right{display:flex;align-items:center;gap:10px}
+    .live-pill{
+      display:inline-flex;align-items:center;gap:7px;
+      padding:6px 11px;border-radius:999px;
+      border:1px solid rgba(45,212,191,.28);background:rgba(45,212,191,.07);
+      color:var(--teal);font-family:var(--mono);font-size:10px;letter-spacing:.12em;
+      white-space:nowrap;
+    }
+    .dot{width:6px;height:6px;border-radius:50%;background:var(--teal);animation:pulse 2.2s infinite}
+    @keyframes pulse{
+      0%{box-shadow:0 0 0 0 rgba(45,212,191,.5)}
+      70%{box-shadow:0 0 0 7px rgba(45,212,191,0)}
+      100%{box-shadow:0 0 0 0 rgba(45,212,191,0)}
+    }
+    .pro-chip{
+      display:none;padding:6px 10px;border-radius:999px;
+      background:var(--teal);color:#041513;
+      font-family:var(--mono);font-size:10px;font-weight:800;letter-spacing:.12em;
+    }
+    .pro-chip.on{display:inline-flex}
+
+    /* Buttons */
+    .btn{
+      display:inline-flex;align-items:center;justify-content:center;gap:7px;
+      padding:9px 15px;border-radius:9px;border:1px solid var(--line);
+      background:var(--panel-2);color:var(--text);
+      font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.06em;
+      text-decoration:none;transition:all .15s;white-space:nowrap;
+    }
+    .btn:hover{border-color:rgba(45,212,191,.45);background:var(--panel-3)}
+    .btn.primary{
+      background:var(--teal);border-color:var(--teal);color:#041513;font-weight:700;
+    }
+    .btn.primary:hover{filter:brightness(1.06)}
+    .btn.amber{
+      background:var(--amber-dim);border-color:rgba(245,158,11,.35);color:var(--amber);
+    }
+    .btn.danger{
+      background:var(--rose-dim);border-color:rgba(251,113,133,.35);color:var(--rose);
+    }
+    .btn.ghost{background:transparent}
+    .btn.sm{padding:6px 11px;font-size:10.5px;border-radius:7px}
+
+    /* Hero */
+    .hero{padding:52px 0 28px}
+    .eyebrow{
+      font-family:var(--mono);font-size:10px;letter-spacing:.22em;text-transform:uppercase;
+      color:var(--muted);margin-bottom:14px;
+    }
+    h1{
+      font-family:var(--serif);font-weight:400;
+      font-size:clamp(36px,5.6vw,70px);
+      line-height:1.0;letter-spacing:-.038em;margin:0;max-width:920px;
+    }
+    h1 em{font-style:italic;color:var(--teal)}
+    .lede{max-width:680px;margin:16px 0 0;color:#b4bec9;font-size:15px;line-height:1.65}
+    .lede strong{color:var(--text);font-weight:600}
+    .hero-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+
+    /* KPI strip */
+    .kpi-grid{
+      display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;
+      margin:12px 0 24px;
+    }
+    .kpi{
+      background:var(--panel);border:1px solid var(--line);border-radius:12px;
+      padding:14px 16px;min-width:0;
+    }
+    .kpi-label{
+      font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+      color:var(--muted);margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+    .kpi-val{
+      font-family:var(--mono);font-size:21px;font-weight:700;letter-spacing:-.02em;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+    .kpi-sub{
+      font-size:11.5px;color:var(--muted);margin-top:4px;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+    .c-teal{color:var(--teal)}
+    .c-amber{color:var(--amber)}
+    .c-rose{color:var(--rose)}
+
+    /* Main layout */
+    .layout{
+      display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;
+      align-items:start;padding-bottom:48px;
+    }
+    .card{
+      background:var(--panel);border:1px solid var(--line);border-radius:14px;
+      overflow:hidden;min-width:0;
+    }
+    .card-head{
+      display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+      padding:15px 18px;border-bottom:1px solid var(--line);
+      background:rgba(255,255,255,.015);
+    }
+    .card-title{
+      font-family:var(--mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+      font-weight:700;display:flex;align-items:center;gap:8px;
+    }
+    .card-sub{font-size:12px;color:var(--muted)}
+    .card-body{padding:16px 18px}
+
+    /* Filters */
+    .filters{
+      display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+      padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel-2);
+    }
+    .seg{
+      display:inline-flex;border:1px solid var(--line);border-radius:8px;
+      background:var(--bg);padding:2px;gap:2px;
+    }
+    .seg button{
+      border:0;background:transparent;color:var(--muted);
+      padding:5px 10px;border-radius:6px;
+      font-family:var(--mono);font-size:10.5px;letter-spacing:.05em;transition:all .14s;
+    }
+    .seg button:hover{color:var(--text)}
+    .seg button.active{background:var(--panel-3);color:var(--teal);font-weight:700}
+    .search-inp{
+      flex:1 1 160px;min-width:140px;max-width:220px;
+      background:var(--bg);border:1px solid var(--line);border-radius:8px;
+      color:var(--text);padding:6px 10px;font-size:12px;outline:none;
+    }
+    .search-inp:focus{border-color:var(--teal)}
+
+    /* Table */
+    .table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+    table{width:100%;border-collapse:collapse;font-size:12.5px}
+    thead th{
+      text-align:left;padding:11px 12px;
+      font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;
+      color:var(--muted);border-bottom:1px solid var(--line);white-space:nowrap;
+      background:rgba(255,255,255,.01);
+    }
+    thead th.num, tbody td.num{text-align:right}
+    tbody tr.row-main{
+      border-bottom:1px solid var(--line-soft);cursor:pointer;transition:background .12s;
+    }
+    tbody tr.row-main:hover{background:rgba(45,212,191,.04)}
+    tbody tr.row-main.open{background:rgba(45,212,191,.06)}
+    tbody td{padding:11px 12px;vertical-align:middle}
+    .mono{font-family:var(--mono)}
+    .pool-name{font-weight:600;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .pool-meta{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:2px}
+    .tag{
+      display:inline-flex;align-items:center;padding:2px 7px;border-radius:5px;
+      font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.06em;
+      border:1px solid transparent;white-space:nowrap;
+    }
+    .tag.eth{background:rgba(148,163,184,.12);color:#cbd5e1;border-color:rgba(148,163,184,.25)}
+    .tag.base{background:var(--sky-dim);color:var(--sky);border-color:rgba(56,189,248,.3)}
+    .tag.arb{background:rgba(245,158,11,.12);color:#fbbf24;border-color:rgba(245,158,11,.3)}
+    .tag.direct{background:var(--teal-dim);color:var(--teal);border-color:rgba(45,212,191,.3);font-size:9px;padding:1px 5px}
+    .tag.SAFE{background:var(--teal-dim);color:var(--teal);border-color:rgba(45,212,191,.35)}
+    .tag.WATCH{background:var(--amber-dim);color:var(--amber);border-color:rgba(245,158,11,.35)}
+    .tag.DANGER{background:var(--rose-dim);color:var(--rose);border-color:rgba(251,113,133,.35)}
+    .sub-num{display:block;font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:2px}
+
+    /* Expandable detail row */
+    tr.row-detail td{
+      background:var(--panel-2);padding:14px 16px;border-bottom:1px solid var(--line);
+    }
+    .detail-grid{
+      display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;
+    }
+    .detail-box{
+      background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px;
+      min-width:0;
+    }
+    .detail-k{
+      font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;
+      color:var(--muted);margin-bottom:5px;
+    }
+    .detail-v{font-family:var(--mono);font-size:12px;color:var(--text);word-break:break-all}
+    .flag-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+
+    /* Sidebar panels */
+    .side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+    .util-item{
+      padding:11px 0;border-bottom:1px solid var(--line-soft);
+    }
+    .util-item:last-child{border-bottom:0;padding-bottom:0}
+    .util-item:first-child{padding-top:0}
+    .util-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+    .util-pair{
+      font-family:var(--mono);font-size:11.5px;font-weight:700;
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    }
+    .util-bar{
+      height:6px;border-radius:999px;background:var(--bg);overflow:hidden;
+      border:1px solid var(--line);margin:6px 0;
+    }
+    .util-fill{height:100%;border-radius:999px;background:var(--amber)}
+    .util-fill.danger{background:var(--rose)}
+    .util-meta{
+      display:flex;align-items:center;justify-content:space-between;gap:8px;
+      font-family:var(--mono);font-size:10.5px;color:var(--muted);
+    }
+
+    /* Pro & Alerts form */
+    .plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+    .plan-tile{
+      text-align:left;padding:12px;border-radius:10px;border:1px solid var(--line);
+      background:var(--bg);color:var(--text);transition:all .14s;
+    }
+    .plan-tile:hover,.plan-tile.selected{border-color:var(--teal);background:rgba(45,212,191,.06)}
+    .plan-price{font-family:var(--mono);font-size:16px;font-weight:700;color:var(--teal)}
+    .plan-term{font-size:11.5px;color:var(--muted);margin-top:2px}
+    .field{margin-bottom:10px}
+    .field label{
+      display:block;font-family:var(--mono);font-size:10px;letter-spacing:.1em;
+      text-transform:uppercase;color:var(--muted);margin-bottom:4px;
+    }
+    .field input,.field select{
+      width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);
+      background:var(--bg);color:var(--text);font-size:12px;outline:none;
+    }
+    .field input:focus,.field select:focus{border-color:var(--teal)}
+    .field-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .check-row{
+      display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);
+      margin:6px 0;cursor:pointer;
+    }
+    .check-row input{width:auto}
+    .msg-box{
+      margin-top:10px;padding:9px 11px;border-radius:8px;font-size:12px;
+      border:1px solid var(--line);background:var(--bg);
+    }
+    .msg-box.ok{border-color:rgba(45,212,191,.4);color:var(--teal)}
+    .msg-box.err{border-color:rgba(251,113,133,.4);color:var(--rose)}
+    .code-box{
+      padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--bg);
+      font-family:var(--mono);font-size:11px;color:var(--teal);
+      margin:10px 0;overflow-x:auto;white-space:nowrap;
+    }
+
+    /* Modal */
+    .modal-backdrop{
+      position:fixed;inset:0;z-index:100;background:rgba(4,6,8,.78);
+      backdrop-filter:blur(8px);display:grid;place-items:center;padding:18px;
+    }
+    .modal{
+      width:100%;max-width:480px;max-height:90vh;overflow-y:auto;
+      background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;
+    }
+    .modal-head{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;
+    }
+    .modal-head h3{margin:0;font-family:var(--serif);font-weight:400;font-size:24px}
+    .close-btn{
+      width:32px;height:32px;border-radius:8px;border:1px solid var(--line);
+      background:var(--panel-2);color:var(--text);font-size:16px;
+    }
+    .addr-box{
+      display:flex;align-items:center;justify-content:space-between;gap:8px;
+      padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:var(--bg);
+      font-family:var(--mono);font-size:11px;margin:8px 0 12px;
+    }
+    .addr-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .divider{height:1px;background:var(--line);margin:16px 0}
+
+    /* Footer */
+    footer{
+      border-top:1px solid var(--line);padding:26px 0 42px;
+      color:var(--muted);font-size:12px;
+    }
+    .foot-inner{
+      display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;
+    }
+    .foot-links{
+      display:flex;flex-wrap:wrap;gap:16px;
+      font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;
+    }
+    .foot-links a{text-decoration:none;color:var(--muted);transition:color .15s}
+    .foot-links a:hover{color:var(--teal)}
+    .foot-note{margin-top:14px;font-size:11.5px;color:var(--muted-2);line-height:1.6}
+
+    .empty-state{padding:32px 18px;text-align:center;color:var(--muted);font-size:13px}
+
+    @media (max-width: 1080px){
+      .layout{grid-template-columns:1fr}
+      .kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+    }
+    @media (max-width: 720px){
+      .wrap{padding:0 14px}
+      .topbar{padding:12px 14px}
+      .nav{display:none}
+      .hero{padding:34px 0 20px}
+      .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+      .kpi-val{font-size:17px}
+      .detail-grid{grid-template-columns:1fr}
+      .live-pill span.hide-xs{display:none}
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark">L</span>
+      <span>LOOPGUARD</span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a href="#yields">PT Loops</a>
+      <a href="#utilization">Utilization Risk</a>
+      <a href="#pro-desk">Pro Alerts</a>
+      <a href="#mcp">MCP Server</a>
+    </nav>
+    <div class="top-right">
+      <span class="live-pill" id="live-pill"><span class="dot"></span><span class="hide-xs">LIVE</span> <span id="chains-live">3 CHAINS</span></span>
+      <span class="pro-chip" id="pro-chip">PRO</span>
+      <button class="btn primary sm" type="button" data-action="open-pro" id="top-pro-btn">Unlock Pro</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">Pendle v2 Fixed-Yield · Morpho Blue Borrow Cost &amp; Kink Radar · Ethereum / Base / Arbitrum</div>
+      <h1>Track <em>Pendle PT</em> loops before utilization spikes wipe them out.</h1>
+      <p class="lede">
+        Live implied fixed yields across <strong>Ethereum, Base, and Arbitrum</strong> paired with real-time <strong>Morpho Blue</strong> borrow APYs, 3× &amp; 5× leveraged PT-loop Net APR math, utilization kink warnings (<code>&ge;88%</code>), and borrow-rate inversion alerts. Zero KYC, free MCP server, optional 5-minute Discord/Telegram alerts paid in Base or Solana USDC.
+      </p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#yields">Scan PT Loops</a>
+        <button class="btn amber" type="button" data-action="open-pro">Activate Pro ($9/7d · $25/30d USDC)</button>
+        <a class="btn ghost" href="#mcp">Connect Free MCP</a>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Live telemetry">
+      <div class="kpi">
+        <div class="kpi-label">Top PT Fixed APY</div>
+        <div class="kpi-val c-teal" id="kpi-top-pt">—</div>
+        <div class="kpi-sub" id="kpi-top-pool">Loading Pendle v2…</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Top 3× Loop Net APR</div>
+        <div class="kpi-val c-amber" id="kpi-top-loop">—</div>
+        <div class="kpi-sub">3×PT − 2×Borrow</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Liquid PT Pools (&ge;$100K)</div>
+        <div class="kpi-val" id="kpi-pools">—</div>
+        <div class="kpi-sub" id="kpi-direct">Direct Morpho PT matches: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Kink Danger (&ge;88% Util)</div>
+        <div class="kpi-val c-rose" id="kpi-danger">—</div>
+        <div class="kpi-sub" id="kpi-peak-util">Peak utilization: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Inverted Loops</div>
+        <div class="kpi-val c-rose" id="kpi-inverted">—</div>
+        <div class="kpi-sub" id="kpi-updated">Updated: —</div>
+      </div>
+    </section>
+
+    <section class="layout">
+      <div class="card" id="yields">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Pendle PT Fixed-Yield &amp; Loop Spreads</div>
+            <div class="card-sub" id="table-meta">Click any row for PT/YT contracts, Morpho LLTV, and 1×/3×/5× loop math</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn ghost sm" type="button" data-action="refresh">Refresh</button>
+            <button class="btn sm" type="button" data-action="download-csv" id="csv-btn" hidden>Export CSV</button>
+          </div>
+        </div>
+
+        <div class="filters">
+          <div class="seg" role="group" aria-label="Chain filter">
+            <button type="button" class="active" data-chain-filter="all">All</button>
+            <button type="button" data-chain-filter="ethereum">Ethereum</button>
+            <button type="button" data-chain-filter="base">Base</button>
+            <button type="button" data-chain-filter="arbitrum">Arbitrum</button>
+          </div>
+          <div class="seg" role="group" aria-label="Minimum liquidity">
+            <button type="button" class="active" data-liq="100000">$100K+</button>
+            <button type="button" data-liq="1000000">$1M+</button>
+            <button type="button" data-liq="0">All</button>
+          </div>
+          <div class="seg" role="group" aria-label="Risk filter">
+            <button type="button" class="active" data-risk="ALL">All Risk</button>
+            <button type="button" data-risk="SAFE">SAFE</button>
+            <button type="button" data-risk="WATCH">WATCH</button>
+            <button type="button" data-risk="DANGER">DANGER</button>
+          </div>
+          <input class="search-inp" id="pool-search" type="search" placeholder="Filter pool / asset…" aria-label="Filter pool or asset">
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Chain</th>
+                <th>Pool</th>
+                <th class="num">PT Fixed APY</th>
+                <th class="num">Underlying APY</th>
+                <th class="num">Est. 3× Loop APR</th>
+                <th class="num">Liquidity</th>
+                <th class="num">Days to Expiry</th>
+                <th class="num">Risk</th>
+              </tr>
+            </thead>
+            <tbody id="yield-tbody">
+              <tr><td colspan="8" class="empty-state">Fetching live Pendle v2 &amp; Morpho Blue markets…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside class="side-stack">
+        <div class="card" id="utilization">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Lending Utilization Stress</div>
+              <div class="card-sub">Morpho Blue markets &ge;80% utilization (kink danger &ge;88%)</div>
+            </div>
+          </div>
+          <div class="card-body" id="util-list">
+            <div class="empty-state">Loading Morpho Blue utilization…</div>
+          </div>
+        </div>
+
+        <div class="card" id="pro-desk">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Pro Desk &amp; Push Alerts</div>
+              <div class="card-sub" id="pro-sub">Base / Solana USDC · Zero KYC</div>
+            </div>
+          </div>
+          <div class="card-body" id="pro-locked">
+            <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted);line-height:1.55">
+              Unlock up to <strong>100 Pendle PT loop pools</strong>, top-40 Morpho stress markets, CSV export, Pro MCP, and automated <strong>5-minute Discord Webhook &amp; Telegram alerts</strong> for utilization spikes, inverted loops, and high-APR PT entries.
+            </p>
+            <div class="plan-grid">
+              <button type="button" class="plan-tile" data-action="open-pro" data-plan-pick="pass7">
+                <div class="plan-price">$9 USDC</div>
+                <div class="plan-term">7-Day Pass</div>
+              </button>
+              <button type="button" class="plan-tile" data-action="open-pro" data-plan-pick="pro30">
+                <div class="plan-price">$25 USDC</div>
+                <div class="plan-term">30-Day Pro</div>
+              </button>
+            </div>
+            <button class="btn primary" style="width:100%" type="button" data-action="open-pro">Activate or Enter Pro Key</button>
+          </div>
+
+          <div class="card-body" id="pro-unlocked" hidden>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">
+              <span class="mono" style="font-size:11px;color:var(--teal)" id="pro-expiry">Pro active</span>
+              <button class="btn ghost sm" type="button" data-action="signout">Sign out</button>
+            </div>
+            <form id="alerts-form">
+              <div class="field">
+                <label for="alert-discord">Discord Webhook URL</label>
+                <input id="alert-discord" type="url" placeholder="https://discord.com/api/webhooks/...">
+              </div>
+              <div class="field">
+                <label for="alert-tg">Telegram Chat ID or @channel</label>
+                <input id="alert-tg" type="text" placeholder="-1001234567890 or @channel">
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="alert-chain">Chain</label>
+                  <select id="alert-chain">
+                    <option value="all">All Chains</option>
+                    <option value="ethereum">Ethereum</option>
+                    <option value="base">Base</option>
+                    <option value="arbitrum">Arbitrum</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="alert-pool">Pool Filter (opt.)</label>
+                  <input id="alert-pool" type="text" placeholder="e.g. USD3, reUSD">
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="alert-loop-apr">Min 3× Loop APR %</label>
+                  <input id="alert-loop-apr" type="number" step="0.5" min="0" max="500" value="20">
+                </div>
+                <div class="field">
+                  <label for="alert-util">Min Util Spike %</label>
+                  <input id="alert-util" type="number" step="1" min="50" max="100" value="88">
+                </div>
+              </div>
+              <div class="field">
+                <label for="alert-liq">Min Pool Depth (USD)</label>
+                <input id="alert-liq" type="number" step="10000" min="0" value="100000">
+              </div>
+              <label class="check-row"><input id="alert-inv" type="checkbox" checked> Alert on borrow-rate loop inversions</label>
+              <label class="check-row"><input id="alert-util-on" type="checkbox" checked> Alert on Morpho utilization spikes</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+                <button class="btn primary sm" type="submit">Save Alerts</button>
+                <button class="btn sm" type="button" data-action="test-alert">Send Test</button>
+                <button class="btn danger sm" type="button" data-action="delete-alert">Delete</button>
+              </div>
+              <div class="msg-box" id="alert-msg" hidden></div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card" id="mcp">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Free MCP Server</div>
+              <div class="card-sub">Streamable HTTP 2025-03-26 · 3 Tools</div>
+            </div>
+          </div>
+          <div class="card-body">
+            <p style="margin:0;font-size:12.5px;color:var(--muted);line-height:1.55">
+              Connect Claude, Cursor, Windsurf, or Codex to <code>get_pendle_pt_yields</code>, <code>get_lending_utilization_risks</code>, and <code>get_pro_loop_opportunities</code>.
+            </p>
+            <div class="code-box" id="mcp-url-box">https://yield.monis.dpdns.org/mcp</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn ghost sm" type="button" data-action="copy" data-copy="https://yield.monis.dpdns.org/mcp">Copy MCP URL</button>
+              <a class="btn ghost sm" href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a>
+              <a class="btn ghost sm" href="/llms.txt" target="_blank" rel="noopener">llms.txt</a>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="foot-inner">
+        <div class="foot-links">
+          <a href="https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard" rel="noopener">Glama MCP</a>
+          <a href="https://funding.monis.dpdns.org" rel="noopener">FundingRadar</a>
+          <a href="https://sharp.monis.dpdns.org" rel="noopener">Sharp</a>
+          <a href="https://arb.monis.dpdns.org" rel="noopener">CrossArb</a>
+          <a href="https://route.monis.dpdns.org" rel="noopener">AgentRoute</a>
+          <a href="https://tools.monis.dpdns.org" rel="noopener">MoniTools</a>
+        </div>
+        <div class="foot-links">
+          <a href="/api/health">Health</a>
+          <a href="/openapi.json">OpenAPI</a>
+          <a href="/server.json">server.json</a>
+          <a href="/llms.txt">llms.txt</a>
+        </div>
+      </div>
+      <div class="foot-note">
+        LoopGuard v1.0.0 — Read-only Pendle v2 fixed-yield &amp; Morpho Blue utilization analytics across Ethereum, Base, and Arbitrum. Leveraged Net APR uses L×PT − (L−1)×Borrow and excludes gas, swap impact, and liquidation penalties. Not financial advice; no custody or execution.
+      </div>
+    </div>
+  </footer>
+
+  <div class="modal-backdrop" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modal-title">Activate LoopGuard Pro</h3>
+        <button class="close-btn" type="button" data-action="close-modal" aria-label="Close">×</button>
+      </div>
+      <div class="plan-grid">
+        <button type="button" class="plan-tile modal-plan selected" data-plan="pass7">
+          <div class="plan-price">$9 USDC</div>
+          <div class="plan-term">7-Day Pass</div>
+        </button>
+        <button type="button" class="plan-tile modal-plan" data-plan="pro30">
+          <div class="plan-price">$25 USDC</div>
+          <div class="plan-term">30-Day Pro</div>
+        </button>
+      </div>
+
+      <div class="seg" style="margin-bottom:10px" role="group" aria-label="Payment chain">
+        <button type="button" class="active" data-pay-chain="base">Base USDC</button>
+        <button type="button" data-pay-chain="solana">Solana USDC</button>
+      </div>
+      <div class="card-sub" id="pay-label">Send 9 USDC (7d) or 25 USDC (30d) on Base mainnet to:</div>
+      <div class="addr-box">
+        <span class="addr-text" id="pay-addr">0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C</span>
+        <button class="btn ghost sm" type="button" data-action="copy-pay">Copy</button>
+      </div>
+
+      <div class="field">
+        <label for="tx-input">Paste Transaction Hash / Signature</label>
+        <input id="tx-input" type="text" placeholder="0x... (Base) or base58 signature (Solana)">
+      </div>
+      <button class="btn primary" style="width:100%" type="button" data-action="activate">Verify On-Chain &amp; Mint Key</button>
+
+      <div id="key-box" hidden style="margin-top:12px">
+        <div class="card-sub">Your stateless Pro key (saved locally):</div>
+        <div class="addr-box">
+          <span class="addr-text c-teal" id="key-output"></span>
+          <button class="btn ghost sm" type="button" data-action="copy-key">Copy</button>
+        </div>
+      </div>
+      <div class="msg-box" id="modal-msg" hidden></div>
+
+      <div class="divider"></div>
+      <div class="field">
+        <label for="existing-key">Already have a LoopGuard key?</label>
+        <input id="existing-key" type="password" placeholder="loop_...">
+      </div>
+      <button class="btn" style="width:100%" type="button" data-action="use-key">Use Existing Pro Key</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const $ = (s) => document.querySelector(s);
+      const $$ = (s) => Array.from(document.querySelectorAll(s));
+      const KEY_STORAGE = "loopguard_pro_key_v1";
+      const PAY_CONFIG = {
+        base: {
+          label: "Send 9 USDC (7d) or 25 USDC (30d) on Base mainnet to:",
+          address: "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C",
+          placeholder: "0x..."
+        },
+        solana: {
+          label: "Send 9 USDC (7d) or 25 USDC (30d) on Solana mainnet to:",
+          address: "AWLoj1kvKdq5BGWVa4BVhUyyp7RUpwYDBS6sfUdHa8DA",
+          placeholder: "Base58 transaction signature"
+        }
+      };
+
+      const state = {
+        key: localStorage.getItem(KEY_STORAGE) || "",
+        chain: "all",
+        minLiquidityUsd: 100000,
+        risk: "ALL",
+        search: "",
+        payChain: "base",
+        expanded: null,
+        yields: [],
+        utilizationWatch: [],
+        timer: null
+      };
+
+      function esc(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function fmtUsd(n) {
+        const v = Number(n || 0);
+        if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+        if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+        if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+        return `$${v.toFixed(0)}`;
+      }
+
+      function fmtPct(n, signed = false) {
+        const v = Number(n || 0);
+        const sign = signed && v > 0 ? "+" : "";
+        return `${sign}${v.toFixed(2)}%`;
+      }
+
+      function chainBadgeClass(chain) {
+        if (chain === "base") return "base";
+        if (chain === "arbitrum") return "arb";
+        return "eth";
+      }
+
+      function chainShort(chain) {
+        if (chain === "base") return "BASE";
+        if (chain === "arbitrum") return "ARB";
+        return "ETH";
+      }
+
+      function showMsg(el, text, ok) {
+        if (!el) return;
+        el.hidden = false;
+        el.textContent = text;
+        el.className = `msg-box ${ok ? "ok" : "err"}`;
+      }
+
+      function copyText(text) {
+        if (navigator.clipboard && text) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+      }
+
+      function syncProUi(expiresAt) {
+        const isPro = Boolean(state.key);
+        $("#pro-chip").classList.toggle("on", isPro);
+        $("#top-pro-btn").textContent = isPro ? "Pro Key" : "Unlock Pro";
+        $("#pro-locked").hidden = isPro;
+        $("#pro-unlocked").hidden = !isPro;
+        $("#csv-btn").hidden = !isPro;
+        if (expiresAt) {
+          $("#pro-expiry").textContent = `Pro active until ${expiresAt.slice(0, 10)}`;
+        }
+      }
+
+      function buildQuery() {
+        const q = new URLSearchParams();
+        if (state.chain && state.chain !== "all") q.set("chain", state.chain);
+        q.set("minLiquidityUsd", String(state.minLiquidityUsd));
+        if (state.risk && state.risk !== "ALL") q.set("risk", state.risk);
+        if (state.search.trim()) q.set("search", state.search.trim());
+        return q.toString();
+      }
+
+      function renderTable() {
+        const tbody = $("#yield-tbody");
+        if (!state.yields.length) {
+          tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No Pendle PT pools match the current filters.</td></tr>';
+          return;
+        }
+        const html = [];
+        for (const y of state.yields) {
+          const open = state.expanded === y.id;
+          const loopColor = y.isInverted ? "c-rose" : y.loop3xNetApr >= 20 ? "c-teal" : "c-amber";
+          const spreadColor = y.fixedMinusUnderlyingSpread >= 0 ? "c-teal" : "c-rose";
+          const directBadge = y.borrowSource === "morpho_pt_direct" ? '<span class="tag direct">MORPHO PT</span>' : "";
+          html.push(`
+            <tr class="row-main ${open ? "open" : ""}" data-id="${esc(y.id)}">
+              <td><span class="tag ${chainBadgeClass(y.chain)}">${chainShort(y.chain)}</span></td>
+              <td>
+                <div class="pool-name">${esc(y.name)} ${directBadge}</div>
+                <div class="pool-meta">Exp ${esc(y.expiryDate)} · Borrow ${esc(y.borrowAsset)} ${fmtPct(y.borrowApy)}</div>
+              </td>
+              <td class="num mono"><strong class="c-teal">${fmtPct(y.impliedApy)}</strong><span class="sub-num">Score ${y.yieldScore}/100</span></td>
+              <td class="num mono">${fmtPct(y.underlyingApy)}<span class="sub-num ${spreadColor}">${fmtPct(y.fixedMinusUnderlyingSpread, true)} spread</span></td>
+              <td class="num mono"><strong class="${loopColor}">${fmtPct(y.loop3xNetApr, true)}</strong><span class="sub-num">5×: ${fmtPct(y.loop5xNetApr, true)}</span></td>
+              <td class="num mono">${fmtUsd(y.liquidityUsd)}</td>
+              <td class="num mono">${Number(y.daysToMaturity).toFixed(0)}d</td>
+              <td class="num"><span class="tag ${esc(y.riskLevel)}">${esc(y.riskLevel)}</span></td>
+            </tr>
+          `);
+          if (open) {
+            const flags = (y.riskFlags || []).length
+              ? y.riskFlags.map((f) => `<span class="tag ${f === "LOOP_INVERTED" || f === "UTILIZATION_SPIKE" ? "DANGER" : "WATCH"}">${esc(f)}</span>`).join("")
+              : '<span class="tag SAFE">NO ACTIVE RISK FLAGS</span>';
+            const utilTxt = y.morphoUtilizationPct != null ? `${Number(y.morphoUtilizationPct).toFixed(1)}%` : "n/a";
+            const lltvTxt = y.morphoLltvPct != null ? `${Number(y.morphoLltvPct).toFixed(1)}%` : "Benchmark";
+            const supplyTxt = y.morphoSupplyUsd != null ? fmtUsd(y.morphoSupplyUsd) : "Chain weighted";
+            html.push(`
+              <tr class="row-detail">
+                <td colspan="8">
+                  <div class="detail-grid">
+                    <div class="detail-box">
+                      <div class="detail-k">Leveraged Loop Breakdown</div>
+                      <div class="detail-v">1× Spread: ${fmtPct(y.loopSpread1x, true)}<br>3× Net APR: ${fmtPct(y.loop3xNetApr, true)}<br>5× Net APR: ${fmtPct(y.loop5xNetApr, true)}</div>
+                    </div>
+                    <div class="detail-box">
+                      <div class="detail-k">Morpho Borrow Reference</div>
+                      <div class="detail-v">${esc(y.morphoPair)}<br>Borrow: ${fmtPct(y.borrowApy)} · Util: ${utilTxt}<br>LLTV: ${lltvTxt} · Supply: ${supplyTxt}</div>
+                    </div>
+                    <div class="detail-box">
+                      <div class="detail-k">Contracts &amp; Links</div>
+                      <div class="detail-v">PT: ${esc(y.ptAddress.slice(0, 14))}…${esc(y.ptAddress.slice(-6))}<br>Mkt: ${esc(y.marketAddress.slice(0, 14))}…${esc(y.marketAddress.slice(-6))}</div>
+                      <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+                        <a class="btn ghost sm" href="${esc(y.pendleUrl)}" target="_blank" rel="noopener">Pendle Pool</a>
+                        ${y.morphoMarketId ? `<a class="btn ghost sm" href="https://app.morpho.org/${esc(y.chain)}/market/${esc(y.morphoMarketId)}" target="_blank" rel="noopener">Morpho Market</a>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flag-list">${flags}</div>
+                </td>
+              </tr>
+            `);
+          }
+        }
+        tbody.innerHTML = html.join("");
+      }
+
+      function renderUtilization() {
+        const el = $("#util-list");
+        if (!state.utilizationWatch.length) {
+          el.innerHTML = '<div class="empty-state">No Morpho markets above 80% utilization on this chain filter.</div>';
+          return;
+        }
+        el.innerHTML = state.utilizationWatch
+          .slice(0, 8)
+          .map((m) => {
+            const danger = m.utilizationPct >= 88;
+            const width = Math.min(100, Math.max(0, Number(m.utilizationPct || 0)));
+            return `
+              <div class="util-item">
+                <div class="util-top">
+                  <span class="util-pair" title="${esc(m.pair)}">${esc(m.pair)}</span>
+                  <span class="tag ${esc(m.riskLevel)}">${Number(m.utilizationPct).toFixed(1)}%</span>
+                </div>
+                <div class="util-bar"><div class="util-fill ${danger ? "danger" : ""}" style="width:${width}%"></div></div>
+                <div class="util-meta">
+                  <span><span class="tag ${chainBadgeClass(m.chain)}">${chainShort(m.chain)}</span> Borrow <strong>${fmtPct(m.borrowApy)}</strong></span>
+                  <span>Sup ${fmtUsd(m.supplyUsd)} · Liq ${fmtUsd(m.liquidityUsd)}</span>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      async function load() {
+        const qs = buildQuery();
+        const endpoint = state.key ? `/api/pro/yields?${qs}` : `/api/yields?${qs}`;
+        const headers = state.key ? { authorization: `Bearer ${state.key}` } : {};
+        try {
+          const res = await fetch(endpoint, { headers });
+          if (res.status === 401 && state.key) {
+            state.key = "";
+            localStorage.removeItem(KEY_STORAGE);
+            syncProUi();
+            return load();
+          }
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.message || "Failed to load yields");
+
+          state.yields = data.yields || [];
+          state.utilizationWatch = data.utilizationWatch || [];
+          const s = data.stats || {};
+
+          $("#chains-live").textContent = `${(data.chainsLive || []).length} CHAINS`;
+          $("#kpi-top-pt").textContent = fmtPct(s.topPtFixedApy || 0);
+          $("#kpi-top-pool").textContent = s.topPoolName || "Pendle v2 live";
+          $("#kpi-top-loop").textContent = fmtPct(s.topLoop3xApr || 0, true);
+          $("#kpi-pools").textContent = `${s.liquidPendleMarkets ?? 0} / ${s.pendleMarketsTotal ?? 0}`;
+          $("#kpi-direct").textContent = `Direct Morpho PT matches: ${s.directMorphoPtMatches ?? 0}`;
+          $("#kpi-danger").textContent = String(s.utilizationDangerCount ?? 0);
+          $("#kpi-peak-util").textContent = `Peak utilization: ${Number(s.highestUtilizationPct || 0).toFixed(1)}%`;
+          $("#kpi-inverted").textContent = String(s.invertedLoopsCount ?? 0);
+          $("#kpi-updated").textContent = `Updated ${new Date(data.fetchedAt).toLocaleTimeString()}`;
+          $("#table-meta").textContent = state.key
+            ? `Pro feed · showing ${data.count} of ${data.totalMatched} matched pools`
+            : `Free feed (top ${data.count} of ${data.totalMatched} matched) · Pro unlocks up to 100 pools + CSV`;
+
+          if (data.key?.expiresAt) syncProUi(data.key.expiresAt);
+          renderTable();
+          renderUtilization();
+        } catch (err) {
+          $("#yield-tbody").innerHTML = `<tr><td colspan="8" class="empty-state">${esc(err.message)}</td></tr>`;
+        }
+      }
+
+      function setPayChain(chain) {
+        state.payChain = chain === "solana" ? "solana" : "base";
+        $$("[data-pay-chain]").forEach((b) => b.classList.toggle("active", b.dataset.payChain === state.payChain));
+        const cfg = PAY_CONFIG[state.payChain];
+        $("#pay-label").textContent = cfg.label;
+        $("#pay-addr").textContent = cfg.address;
+        $("#tx-input").placeholder = cfg.placeholder;
+      }
+
+      function openModal(planPick) {
+        $("#modal").hidden = false;
+        $("#modal-msg").hidden = true;
+        if (planPick) {
+          $$(".modal-plan").forEach((b) => b.classList.toggle("selected", b.dataset.plan === planPick));
+        }
+      }
+
+      function closeModal() {
+        $("#modal").hidden = true;
+      }
+
+      async function activate() {
+        const txHash = ($("#tx-input").value || "").trim();
+        const msg = $("#modal-msg");
+        if (!txHash) {
+          showMsg(msg, "Paste a Base txHash or Solana transaction signature.", false);
+          return;
+        }
+        showMsg(msg, "Verifying USDC transfer on-chain…", true);
+        try {
+          const res = await fetch("/api/activate", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chain: state.payChain, txHash })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showMsg(msg, data.message || "Activation failed.", false);
+            return;
+          }
+          state.key = data.apiKey;
+          localStorage.setItem(KEY_STORAGE, state.key);
+          $("#key-output").textContent = data.apiKey;
+          $("#key-box").hidden = false;
+          showMsg(msg, `Activated ${data.plan} (${data.amountUsdc} USDC).`, true);
+          syncProUi(data.expiresAt);
+          load();
+          loadAlertsConfig();
+        } catch (err) {
+          showMsg(msg, `Network error: ${err.message}`, false);
+        }
+      }
+
+      async function useExistingKey() {
+        const raw = ($("#existing-key").value || "").trim();
+        const msg = $("#modal-msg");
+        if (!raw.startsWith("loop_")) {
+          showMsg(msg, "Key must start with loop_.", false);
+          return;
+        }
+        try {
+          const res = await fetch("/api/pro/alerts", {
+            headers: { authorization: `Bearer ${raw}` }
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showMsg(msg, data.message || "Invalid or expired key.", false);
+            return;
+          }
+          state.key = raw;
+          localStorage.setItem(KEY_STORAGE, raw);
+          syncProUi(data.expiresAt);
+          closeModal();
+          load();
+          loadAlertsConfig();
+        } catch (err) {
+          showMsg(msg, `Validation error: ${err.message}`, false);
+        }
+      }
+
+      function signOut() {
+        state.key = "";
+        localStorage.removeItem(KEY_STORAGE);
+        syncProUi();
+        load();
+      }
+
+      async function downloadCsv() {
+        if (!state.key) return openModal();
+        try {
+          const res = await fetch(`/api/pro/yields?${buildQuery()}&format=csv`, {
+            headers: { authorization: `Bearer ${state.key}` }
+          });
+          if (!res.ok) return;
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "loopguard-pt-yields.csv";
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch {}
+      }
+
+      async function loadAlertsConfig() {
+        if (!state.key) return;
+        try {
+          const res = await fetch("/api/pro/alerts", {
+            headers: { authorization: `Bearer ${state.key}` }
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) return;
+          if (data.expiresAt) syncProUi(data.expiresAt);
+          const a = data.alert;
+          if (a) {
+            $("#alert-discord").value = a.discordWebhookUrl || "";
+            $("#alert-tg").value = a.telegramChatId || "";
+            $("#alert-chain").value = a.chain || "all";
+            $("#alert-pool").value = a.pool || "";
+            $("#alert-loop-apr").value = a.minLoopApr ?? 20;
+            $("#alert-util").value = a.minUtilization ?? 88;
+            $("#alert-liq").value = a.minLiquidityUsd ?? 100000;
+            $("#alert-inv").checked = a.alertOnInversion !== false;
+            $("#alert-util-on").checked = a.alertOnUtilization !== false;
+          }
+        } catch {}
+      }
+
+      async function saveAlerts(ev) {
+        ev.preventDefault();
+        const msg = $("#alert-msg");
+        const payload = {
+          discordWebhookUrl: $("#alert-discord").value.trim(),
+          telegramChatId: $("#alert-tg").value.trim(),
+          chain: $("#alert-chain").value,
+          pool: $("#alert-pool").value.trim(),
+          minLoopApr: Number($("#alert-loop-apr").value || 20),
+          minUtilization: Number($("#alert-util").value || 88),
+          minLiquidityUsd: Number($("#alert-liq").value || 100000),
+          alertOnInversion: $("#alert-inv").checked,
+          alertOnUtilization: $("#alert-util-on").checked,
+          enabled: true
+        };
+        try {
+          const res = await fetch("/api/pro/alerts", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${state.key}`
+            },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          showMsg(msg, data.ok ? "Alert subscription saved (5-min cron, 6h dedup)." : data.message || "Save failed.", Boolean(data.ok));
+        } catch (err) {
+          showMsg(msg, `Save error: ${err.message}`, false);
+        }
+      }
+
+      async function sendTestAlert() {
+        const msg = $("#alert-msg");
+        try {
+          const res = await fetch("/api/pro/alerts/test", {
+            method: "POST",
+            headers: { authorization: `Bearer ${state.key}` }
+          });
+          const data = await res.json();
+          showMsg(
+            msg,
+            data.delivered ? "Test alert delivered!" : data.message || "Delivery failed (check webhook/bot).",
+            Boolean(data.delivered)
+          );
+        } catch (err) {
+          showMsg(msg, `Test failed: ${err.message}`, false);
+        }
+      }
+
+      async function deleteAlerts() {
+        const msg = $("#alert-msg");
+        try {
+          const res = await fetch("/api/pro/alerts", {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${state.key}` }
+          });
+          const data = await res.json();
+          if (data.ok) {
+            $("#alert-discord").value = "";
+            $("#alert-tg").value = "";
+            $("#alert-pool").value = "";
+            showMsg(msg, "Alert subscription deleted.", true);
+          }
+        } catch (err) {
+          showMsg(msg, `Delete failed: ${err.message}`, false);
+        }
+      }
+
+      document.addEventListener("click", (ev) => {
+        const chainFilterBtn = ev.target.closest("[data-chain-filter]");
+        if (chainFilterBtn) {
+          state.chain = chainFilterBtn.dataset.chainFilter;
+          $$("[data-chain-filter]").forEach((b) => b.classList.toggle("active", b === chainFilterBtn));
+          load();
+          return;
+        }
+        const liqBtn = ev.target.closest("[data-liq]");
+        if (liqBtn) {
+          state.minLiquidityUsd = Number(liqBtn.dataset.liq || 0);
+          $$("[data-liq]").forEach((b) => b.classList.toggle("active", b === liqBtn));
+          load();
+          return;
+        }
+        const riskBtn = ev.target.closest("[data-risk]");
+        if (riskBtn) {
+          state.risk = riskBtn.dataset.risk;
+          $$("[data-risk]").forEach((b) => b.classList.toggle("active", b === riskBtn));
+          load();
+          return;
+        }
+        const payChainBtn = ev.target.closest("[data-pay-chain]");
+        if (payChainBtn) {
+          setPayChain(payChainBtn.dataset.payChain);
+          return;
+        }
+        const planBtn = ev.target.closest("[data-plan]");
+        if (planBtn) {
+          $$(".modal-plan").forEach((b) => b.classList.toggle("selected", b === planBtn));
+          return;
+        }
+        const actionBtn = ev.target.closest("[data-action]");
+        if (actionBtn) {
+          const act = actionBtn.dataset.action;
+          if (act === "open-pro") openModal(actionBtn.dataset.planPick);
+          else if (act === "close-modal") closeModal();
+          else if (act === "refresh") load();
+          else if (act === "activate") activate();
+          else if (act === "use-key") useExistingKey();
+          else if (act === "signout") signOut();
+          else if (act === "download-csv") downloadCsv();
+          else if (act === "test-alert") sendTestAlert();
+          else if (act === "delete-alert") deleteAlerts();
+          else if (act === "copy") copyText(actionBtn.dataset.copy || "");
+          else if (act === "copy-pay") copyText(PAY_CONFIG[state.payChain].address);
+          else if (act === "copy-key") copyText($("#key-output").textContent || "");
+          return;
+        }
+        const row = ev.target.closest("tr.row-main");
+        if (row && row.dataset.id) {
+          state.expanded = state.expanded === row.dataset.id ? null : row.dataset.id;
+          renderTable();
+        }
+      });
+
+      let searchTimer;
+      $("#pool-search")?.addEventListener("input", (ev) => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          state.search = ev.target.value || "";
+          load();
+        }, 260);
+      });
+      $("#alerts-form")?.addEventListener("submit", saveAlerts);
+      $("#modal")?.addEventListener("click", (ev) => {
+        if (ev.target === $("#modal")) closeModal();
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && !$("#modal").hidden) closeModal();
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") load();
+      });
+
+      syncProUi();
+      load();
+      if (state.key) loadAlertsConfig();
+      state.timer = setInterval(() => {
+        if (document.visibilityState === "visible") load();
+      }, 45000);
+    })();
+  </script>
+</body>
+</html>
