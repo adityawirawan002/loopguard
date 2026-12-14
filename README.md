@@ -1,5 +1,7 @@
 # LoopGuard
 
+[![loopguard MCP server](https://glama.ai/mcp/servers/adityawirawan002/loopguard/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/loopguard)
+
 **Pendle PT fixed-yield, leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar API, free MCP server, dark quant dashboard, and Discord/Telegram push alerts (v1.0.0).**
 
 Live target: **https://yield.monis.dpdns.org**
