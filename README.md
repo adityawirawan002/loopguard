@@ -1,4 +1,6 @@
 # LoopGuard
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-adityawirawan002-loopguard-80c7e057/badge.svg)](https://www.tensorblock.co/mcp/servers/github-adityawirawan002-loopguard-80c7e057)
+
 
 [![loopguard MCP server](https://glama.ai/mcp/servers/adityawirawan002/loopguard/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/loopguard)
 
