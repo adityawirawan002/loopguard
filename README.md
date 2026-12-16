@@ -1,5 +1,7 @@
 # LoopGuard
 
+> **Agent Discovery:** Official MCP Registry [`org.dpdns.monis/loopguard`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Floopguard/versions/latest) · `npx -y loopguard-mcp` · [A2A 0.3.0 Agent Card](https://yield.monis.dpdns.org/.well-known/agent-card.json) · [Glama Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard) · [x402 Manifest](https://yield.monis.dpdns.org/.well-known/x402) · [AgentRoute](https://route.monis.dpdns.org/)
+
 > **Official MCP Registry:** [`org.dpdns.monis/loopguard`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Floopguard/versions/latest) · **Remote MCP (Streamable HTTP):** `https://yield.monis.dpdns.org/mcp` · **Glama:** [Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard)
 > **Quick Install (stdio):** `npx -y loopguard-mcp`
 > **1-Click Execution:** Need to swap or bridge lending collateral across Base, Arbitrum & Solana? Route non-custodially via [AgentRoute](https://route.monis.dpdns.org/?chain=base&tokenIn=USDC&tokenOut=WETH&amount=500&src=loopguard-gh) (`org.dpdns.monis/agentroute`).
