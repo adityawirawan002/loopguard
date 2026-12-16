@@ -1,5 +1,9 @@
 # LoopGuard
 
+> **Official MCP Registry:** [`org.dpdns.monis/loopguard`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Floopguard/versions/latest) · **Remote MCP (Streamable HTTP):** `https://yield.monis.dpdns.org/mcp` · **Glama:** [Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard)
+> **Quick Install (stdio):** `npx -y loopguard-mcp`
+> **1-Click Execution:** Need to swap or bridge lending collateral across Base, Arbitrum & Solana? Route non-custodially via [AgentRoute](https://route.monis.dpdns.org/?chain=base&tokenIn=USDC&tokenOut=WETH&amount=500&src=loopguard-gh) (`org.dpdns.monis/agentroute`).
+
 [![loopguard MCP server](https://glama.ai/mcp/servers/adityawirawan002/loopguard/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/loopguard)
 
 **Pendle PT fixed-yield, leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar API, free MCP server, dark quant dashboard, and Discord/Telegram push alerts (v1.0.0).**
