@@ -19,6 +19,8 @@ import worker, {
   loadSnapshot,
   signKey,
   verifyKey,
+  signCheckoutToken,
+  verifyCheckoutToken,
   verifyBasePayment,
   verifySolanaPayment,
   validateAlertInput,
@@ -27,7 +29,8 @@ import worker, {
   formatTelegramHtml,
   scheduled,
   __resetSnapshotCache,
-  __resetMemoryStore
+  __resetMemoryStore,
+  resetX402FeePayerCache
 } from "../dist/worker.mjs";
 
 import {
@@ -527,6 +530,7 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
   beforeEach(() => {
     __resetSnapshotCache();
     __resetMemoryStore();
+    resetX402FeePayerCache();
   });
 
   afterEach(() => {
@@ -617,11 +621,67 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.ok(csv.includes("USD3"));
   });
 
-  it("verifies Base & Solana USDC /api/activate and enforces KV idempotent replay protection", async () => {
+  it("enforces stateless 2-step Base & Solana USDC checkout (0 KV writes) and strict 409 no-leak replay protection", async () => {
     const nowSec = Math.floor(Date.now() / 1000);
+    const buyerBase = "0x1111111111111111111111111111111111111111";
+    const buyerSol = "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV";
     const baseTx = "0x" + "a".repeat(64);
     const solSig = "5" + "B".repeat(87);
     const paddedPayTo = "0x" + "0".repeat(24) + PAY_BASE.slice(2).toLowerCase();
+    const padAddr = (addr) => "0x" + "0".repeat(24) + addr.slice(2).toLowerCase();
+
+    const kv = createMockKv();
+    const env = { PRO_HMAC_SECRET: TEST_SECRET, SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: kv };
+
+    // Fail closed 503 if signing secret unset
+    const noSecret = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chain: "base", plan: "pro30" })
+      }),
+      {}
+    );
+    assert.equal(noSecret.status, 503);
+
+    // Step 1: Create Base pro30 checkout (0 KV writes)
+    const cBaseRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chain: "base", plan: "pro30", payerAddress: buyerBase })
+      }),
+      env
+    );
+    assert.equal(cBaseRes.status, 201);
+    const cBase = await cBaseRes.json();
+    assert.equal(cBase.ok, true);
+    assert.equal(cBase.chain, "base");
+    assert.equal(cBase.plan, "pro30");
+    assert.equal(cBase.receiver, PAY_BASE);
+    assert.equal(cBase.usdcContract, USDC_BASE);
+    assert.equal(cBase.payerAddress, buyerBase);
+    assert.ok(cBase.exactAmountMicros >= 25_000_001 && cBase.exactAmountMicros <= 25_009_999);
+    assert.equal(kv.store.size, 0, "POST /api/checkout must perform 0 KV writes");
+
+    // Step 1b: Create Solana pass7 checkout (0 KV writes)
+    const cSolRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chain: "solana", plan: "pass7", payerAddress: buyerSol })
+      }),
+      env
+    );
+    assert.equal(cSolRes.status, 201);
+    const cSol = await cSolRes.json();
+    assert.equal(cSol.chain, "solana");
+    assert.equal(cSol.plan, "pass7");
+    assert.equal(cSol.receiver, PAY_SOL);
+    assert.equal(cSol.usdcContract, USDC_SOL);
+    assert.equal(cSol.payerAddress, buyerSol);
+    assert.ok(cSol.exactAmountMicros >= 9_000_001 && cSol.exactAmountMicros <= 9_009_999);
+    assert.equal(kv.store.size, 0, "POST /api/checkout must perform 0 KV writes");
 
     mock = installMockFetch({
       extraHandler: async (u, init) => {
@@ -638,8 +698,8 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
                   logs: [
                     {
                       address: USDC_BASE,
-                      topics: [TRANSFER_TOPIC, "0x" + "0".repeat(64), paddedPayTo],
-                      data: "0x" + (25_000_000n).toString(16).padStart(64, "0")
+                      topics: [TRANSFER_TOPIC, padAddr(buyerBase), paddedPayTo],
+                      data: "0x" + BigInt(cBase.exactAmountMicros).toString(16).padStart(64, "0")
                     }
                   ]
                 }
@@ -652,24 +712,36 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: 1,
-                result: { timestamp: "0x" + (nowSec - 60).toString(16) }
+                result: { timestamp: "0x" + nowSec.toString(16) }
               }),
               { status: 200 }
             );
           }
         }
         if (u.includes("solana")) {
+          const delta = BigInt(cSol.exactAmountMicros);
           return new Response(
             JSON.stringify({
               jsonrpc: "2.0",
               id: 1,
               result: {
                 slot: 300000000,
-                blockTime: nowSec - 45,
+                blockTime: nowSec,
+                transaction: {
+                  message: {
+                    accountKeys: [{ pubkey: buyerSol, signer: true, writable: true }]
+                  }
+                },
                 meta: {
                   err: null,
-                  preTokenBalances: [{ mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: "1000000" } }],
-                  postTokenBalances: [{ mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: "10000000" } }]
+                  preTokenBalances: [
+                    { mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: "1000000" } },
+                    { mint: USDC_SOL, owner: buyerSol, uiTokenAmount: { amount: "50000000" } }
+                  ],
+                  postTokenBalances: [
+                    { mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: (1_000_000n + delta).toString() } },
+                    { mint: USDC_SOL, owner: buyerSol, uiTokenAmount: { amount: (50_000_000n - delta).toString() } }
+                  ]
                 }
               }
             }),
@@ -680,14 +752,12 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
       }
     });
 
-    const kv = createMockKv();
-    const env = { SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: kv };
-
+    // Step 2: Activate Base pro30
     const r1 = await worker.fetch(
       new Request("https://yield.monis.dpdns.org/api/activate", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chain: "base", txHash: baseTx })
+        body: JSON.stringify({ checkoutToken: cBase.checkoutToken, chain: "base", txHash: baseTx })
       }),
       env
     );
@@ -698,39 +768,29 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.equal(b1.expiresInDays, 30);
     assert.equal(b1.replayed, false);
     assert.ok(b1.apiKey.startsWith("loop_"));
+    assert.equal(kv.store.get(`tx:base:${baseTx}`).value.includes(b1.apiKey), false, "KV replay record must NOT store apiKey");
 
+    // Replay of same active tx MUST return 409 tx_already_used with ZERO key leakage
     const r2 = await worker.fetch(
       new Request("https://yield.monis.dpdns.org/api/activate", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chain: "base", txHash: baseTx })
+        body: JSON.stringify({ checkoutToken: cBase.checkoutToken, chain: "base", txHash: baseTx })
       }),
       env
     );
     const b2 = await r2.json();
-    assert.equal(r2.status, 200);
-    assert.equal(b2.replayed, true);
-    assert.equal(b2.apiKey, b1.apiKey);
+    assert.equal(r2.status, 409);
+    assert.equal(b2.error, "tx_already_used");
+    assert.equal(b2.apiKey, undefined);
+    assert.equal(JSON.stringify(b2).includes("loop_"), false);
 
-    await kv.put(
-      `tx:base:${baseTx}`,
-      JSON.stringify({ apiKey: b1.apiKey, exp: nowSec - 10, tier: "pro" })
-    );
-    const rExpired = await worker.fetch(
-      new Request("https://yield.monis.dpdns.org/api/activate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chain: "base", txHash: baseTx })
-      }),
-      env
-    );
-    assert.equal(rExpired.status, 409);
-
+    // Step 2b: Activate Solana pass7
     const rSol = await worker.fetch(
       new Request("https://yield.monis.dpdns.org/api/activate", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chain: "solana", txHash: solSig })
+        body: JSON.stringify({ checkoutToken: cSol.checkoutToken, chain: "solana", txHash: solSig })
       }),
       env
     );
@@ -738,9 +798,293 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     const bSol = await rSol.json();
     assert.equal(bSol.tier, "pass");
     assert.equal(bSol.expiresInDays, 7);
-    assert.equal(bSol.amountUsdc, 9);
+    assert.equal(bSol.exactAmountMicros, cSol.exactAmountMicros);
     const verified = await verifyKey(bSol.apiKey, TEST_SECRET);
     assert.equal(verified.ok, true);
+
+    // Replay Solana tx returns 409 without leaking key
+    const rSolReplay = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checkoutToken: cSol.checkoutToken, chain: "solana", txHash: solSig })
+      }),
+      env
+    );
+    assert.equal(rSolReplay.status, 409);
+    const bSolReplay = await rSolReplay.json();
+    assert.equal(bSolReplay.error, "tx_already_used");
+    assert.equal(bSolReplay.apiKey, undefined);
+  });
+
+  it("blocks payment spoofing attacks: unbound activate, tampered/expired token, historical tx, round amount, wrong payer, missing timestamp", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const kv = createMockKv();
+    const env = { PRO_HMAC_SECRET: TEST_SECRET, SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: kv };
+    const buyerBase = "0x3333333333333333333333333333333333333333";
+    const attackerBase = "0x4444444444444444444444444444444444444444";
+    const buyerSol = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+    const attackerSol = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
+    const padAddr = (addr) => "0x" + "0".repeat(24) + addr.slice(2).toLowerCase();
+    const paddedTo = padAddr(PAY_BASE);
+    const txBase = "0x" + "d".repeat(64);
+    const sigSol = "6" + "C".repeat(86);
+
+    // 1. Unbound activate -> 400 checkout_intent_required
+    const unboundRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chain: "base", txHash: txBase })
+      }),
+      env
+    );
+    assert.equal(unboundRes.status, 400);
+    assert.equal((await unboundRes.json()).error, "checkout_intent_required");
+
+    // 2. Tampered & wrong-secret checkoutToken -> 403 invalid_checkout_token
+    const cRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chain: "base", plan: "pass7", payerAddress: buyerBase })
+      }),
+      env
+    );
+    const checkout = await cRes.json();
+    const tamperedToken = `${checkout.checkoutToken.slice(0, -3)}AAA`;
+    const tamperRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checkoutToken: tamperedToken, txHash: txBase })
+      }),
+      env
+    );
+    assert.equal(tamperRes.status, 403);
+    assert.equal((await tamperRes.json()).error, "invalid_checkout_token");
+
+    const wrongSecretToken = await signCheckoutToken(
+      {
+        v: 1,
+        id: "pi_deadbeef12345678",
+        chain: "base",
+        plan: "pass7",
+        exactAmountMicros: 9_001_234,
+        payerAddress: null,
+        iat: nowSec,
+        exp: nowSec + 1800,
+        n: "1234567890abcdef"
+      },
+      "wrong-secret"
+    );
+    const wrongSecretRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checkoutToken: wrongSecretToken, txHash: txBase })
+      }),
+      env
+    );
+    assert.equal(wrongSecretRes.status, 403);
+    assert.equal((await wrongSecretRes.json()).error, "invalid_checkout_token");
+
+    // 3. Expired checkoutToken -> 410 intent_expired
+    const expiredToken = await signCheckoutToken(
+      {
+        v: 1,
+        id: "pi_0011223344556677",
+        chain: "base",
+        plan: "pass7",
+        exactAmountMicros: 9_004_321,
+        payerAddress: null,
+        iat: nowSec - 3600,
+        exp: nowSec - 60,
+        n: "abcdef0123456789"
+      },
+      TEST_SECRET
+    );
+    const expRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checkoutToken: expiredToken, txHash: txBase })
+      }),
+      env
+    );
+    assert.equal(expRes.status, 410);
+    assert.equal((await expRes.json()).error, "intent_expired");
+    assert.equal((await verifyCheckoutToken(expiredToken, TEST_SECRET, nowSec)).reason, "expired");
+
+    const makeBaseFetch = ({ amt, from, blockTs, failBlock = false }) => async (_url, init) => {
+      const rpc = JSON.parse(String(init.body || "{}"));
+      if (rpc.method === "eth_getBlockByNumber") {
+        if (failBlock) return new Response("err", { status: 500 });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: blockTs == null ? {} : { timestamp: "0x" + blockTs.toString(16) }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            status: "0x1",
+            blockNumber: "0x100",
+            logs: [
+              {
+                address: USDC_BASE,
+                topics: [TRANSFER_TOPIC, padAddr(from), paddedTo],
+                data: "0x" + BigInt(amt).toString(16)
+              }
+            ]
+          }
+        }),
+        { status: 200 }
+      );
+    };
+
+    // 4. Historical tx predating checkout -> 422 tx_predates_checkout
+    const basePredate = await verifyBasePayment(txBase, {
+      exactAmountMicros: checkout.exactAmountMicros,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerBase,
+      now: nowSec,
+      fetchImpl: makeBaseFetch({ amt: checkout.exactAmountMicros, from: buyerBase, blockTs: nowSec - 600 })
+    });
+    assert.equal(basePredate.ok, false);
+    assert.equal(basePredate.status, 422);
+    assert.equal(basePredate.code, "tx_predates_checkout");
+
+    // 4b. After checkout expiry -> 422 tx_after_checkout_expiry
+    const baseAfter = await verifyBasePayment(txBase, {
+      exactAmountMicros: checkout.exactAmountMicros,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 100,
+      payerAddress: buyerBase,
+      now: nowSec,
+      fetchImpl: makeBaseFetch({ amt: checkout.exactAmountMicros, from: buyerBase, blockTs: nowSec + 500 })
+    });
+    assert.equal(baseAfter.ok, false);
+    assert.equal(baseAfter.status, 422);
+    assert.equal(baseAfter.code, "tx_after_checkout_expiry");
+
+    // 4c. Fail closed when Base block timestamp unavailable
+    const baseNoTs = await verifyBasePayment(txBase, {
+      exactAmountMicros: checkout.exactAmountMicros,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerBase,
+      now: nowSec,
+      fetchImpl: makeBaseFetch({ amt: checkout.exactAmountMicros, from: buyerBase, blockTs: null, failBlock: true })
+    });
+    assert.equal(baseNoTs.ok, false);
+    assert.equal(baseNoTs.status, 502);
+
+    // 5. Round/wrong amount -> 422 exact_amount_mismatch
+    const baseRound = await verifyBasePayment(txBase, {
+      exactAmountMicros: checkout.exactAmountMicros,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerBase,
+      now: nowSec,
+      fetchImpl: makeBaseFetch({ amt: 9_000_000, from: buyerBase, blockTs: nowSec })
+    });
+    assert.equal(baseRound.ok, false);
+    assert.equal(baseRound.status, 422);
+    assert.equal(baseRound.code, "exact_amount_mismatch");
+
+    // 6. Wrong payerAddress on Base -> 422 payer_mismatch
+    const baseWrongPayer = await verifyBasePayment(txBase, {
+      exactAmountMicros: checkout.exactAmountMicros,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerBase,
+      now: nowSec,
+      fetchImpl: makeBaseFetch({ amt: checkout.exactAmountMicros, from: attackerBase, blockTs: nowSec })
+    });
+    assert.equal(baseWrongPayer.ok, false);
+    assert.equal(baseWrongPayer.status, 422);
+    assert.equal(baseWrongPayer.code, "payer_mismatch");
+
+    // 7. Solana exact amount, payer, timestamp, and fail-closed missing blockTime
+    const makeSolFetch = ({ delta, sender, feePayer, blockTime }) => async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 999,
+            blockTime,
+            transaction: { message: { accountKeys: [{ pubkey: feePayer, signer: true }] } },
+            meta: {
+              err: null,
+              preTokenBalances: [
+                { mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: "1000000" } },
+                { mint: USDC_SOL, owner: sender, uiTokenAmount: { amount: "50000000" } }
+              ],
+              postTokenBalances: [
+                { mint: USDC_SOL, owner: PAY_SOL, uiTokenAmount: { amount: (1_000_000n + BigInt(delta)).toString() } },
+                { mint: USDC_SOL, owner: sender, uiTokenAmount: { amount: (50_000_000n - BigInt(delta)).toString() } }
+              ]
+            }
+          }
+        }),
+        { status: 200 }
+      );
+
+    const solMismatch = await verifySolanaPayment(sigSol, {
+      exactAmountMicros: 9_001_234,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerSol,
+      now: nowSec,
+      fetchImpl: makeSolFetch({ delta: 9_000_000, sender: buyerSol, feePayer: buyerSol, blockTime: nowSec })
+    });
+    assert.equal(solMismatch.ok, false);
+    assert.equal(solMismatch.status, 422);
+    assert.equal(solMismatch.code, "exact_amount_mismatch");
+
+    const solWrongPayer = await verifySolanaPayment(sigSol, {
+      exactAmountMicros: 9_001_234,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerSol,
+      now: nowSec,
+      fetchImpl: makeSolFetch({ delta: 9_001_234, sender: attackerSol, feePayer: attackerSol, blockTime: nowSec })
+    });
+    assert.equal(solWrongPayer.ok, false);
+    assert.equal(solWrongPayer.status, 422);
+    assert.equal(solWrongPayer.code, "payer_mismatch");
+
+    const solPredate = await verifySolanaPayment(sigSol, {
+      exactAmountMicros: 9_001_234,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerSol,
+      now: nowSec,
+      fetchImpl: makeSolFetch({ delta: 9_001_234, sender: buyerSol, feePayer: buyerSol, blockTime: nowSec - 600 })
+    });
+    assert.equal(solPredate.ok, false);
+    assert.equal(solPredate.status, 422);
+    assert.equal(solPredate.code, "tx_predates_checkout");
+
+    const solNoTime = await verifySolanaPayment(sigSol, {
+      exactAmountMicros: 9_001_234,
+      minTimestamp: nowSec - 15,
+      maxTimestamp: nowSec + 2100,
+      payerAddress: buyerSol,
+      now: nowSec,
+      fetchImpl: makeSolFetch({ delta: 9_001_234, sender: buyerSol, feePayer: buyerSol, blockTime: null })
+    });
+    assert.equal(solNoTime.ok, false);
+    assert.equal(solNoTime.status, 502);
   });
 
   it("rejects malformed tx hashes and tampered/expired bearer keys cleanly", async () => {
@@ -965,6 +1309,362 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.equal(lines[0].id, 10);
     assert.equal(lines[1].id, 11);
     assert.equal(lines[1].result.structuredContent.count, 2);
+  });
+
+  it("serves x402 v2+v1 discovery, 402 challenge, fail-closed verify/settle, Base & Solana loops settlement, and replay protection", async () => {
+    __resetSnapshotCache();
+    __resetMemoryStore();
+    resetX402FeePayerCache();
+
+    const kv = createMockKv();
+    const env = { LOOPGUARD_KV: kv, PUBLIC_BASE_URL: "https://yield.monis.dpdns.org" };
+    const liveFeePayer = "LivePayAIFeePayer11111111111111111111111111";
+    const buyerBase = "0x2222222222222222222222222222222222222222";
+    const baseTx = "0x" + "ab".repeat(32);
+    const solSig = "5SolanaX402SettledSig1111111111111111111111111111111";
+    const solSig2 = "5SolanaX402CsvSig11111111111111111111111111111111111";
+
+    let supportedCalls = 0;
+    let failSupported = false;
+    let verifyResponse = { isValid: true };
+    let settleResponse = null;
+    let throwOn = null;
+    const facilitatorCalls = [];
+
+    const makeJsonRes = (obj, status = 200) =>
+      new Response(JSON.stringify(obj), {
+        status,
+        headers: { "content-type": "application/json" }
+      });
+
+    mock = installMockFetch({
+      extraHandler: async (u, init) => {
+        if (!u.startsWith("https://facilitator.payai.network")) return null;
+        const path = new URL(u).pathname;
+        if (path === "/supported") {
+          supportedCalls += 1;
+          if (failSupported) return makeJsonRes({ error: "down" }, 503);
+          return makeJsonRes({
+            kinds: [
+              {
+                x402Version: 2,
+                scheme: "exact",
+                network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                extra: { feePayer: liveFeePayer }
+              }
+            ]
+          });
+        }
+        facilitatorCalls.push({
+          path,
+          body: init?.body ? JSON.parse(init.body) : null
+        });
+        if (throwOn && path === `/${throwOn}`) {
+          throw new Error("facilitator network down");
+        }
+        if (path === "/verify") {
+          return makeJsonRes(verifyResponse);
+        }
+        if (path === "/settle") {
+          return makeJsonRes(
+            settleResponse ?? { success: true, transaction: baseTx, payer: buyerBase }
+          );
+        }
+        return makeJsonRes({}, 404);
+      }
+    });
+
+    // 1) Discovery (0 KV writes, public 300s cache, live /supported feePayer)
+    const discRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/.well-known/x402"),
+      env
+    );
+    assert.equal(discRes.status, 200);
+    assert.equal(discRes.headers.get("access-control-allow-origin"), "*");
+    assert.equal(discRes.headers.get("cache-control"), "public, max-age=300");
+    assert.match(discRes.headers.get("access-control-allow-headers"), /PAYMENT-SIGNATURE/);
+    assert.match(discRes.headers.get("access-control-allow-headers"), /X-PAYMENT/);
+    assert.match(discRes.headers.get("access-control-expose-headers"), /PAYMENT-REQUIRED/);
+    assert.match(discRes.headers.get("access-control-expose-headers"), /PAYMENT-RESPONSE/);
+    assert.match(discRes.headers.get("access-control-expose-headers"), /X-PAYMENT-RESPONSE/);
+    assert.equal(kv.store.size, 0, "Discovery must perform 0 KV writes");
+    assert.equal(supportedCalls, 1);
+
+    const disc = await discRes.json();
+    assert.equal(disc.x402Version, 2);
+    assert.equal(disc.feePayer, liveFeePayer);
+    assert.deepEqual(disc.resources, ["https://yield.monis.dpdns.org/api/x402/loops"]);
+    assert.equal(disc.endpoints.length, 1);
+    assert.equal(disc.endpoints[0].price.amountAtomic, "10000");
+    assert.equal(disc.endpoints[0].price.amountUsd, "0.01");
+    assert.equal(disc.endpoints[0].accepts.length, 2);
+    assert.equal(disc.endpoints[0].accepts[0].network, "eip155:8453");
+    assert.equal(disc.endpoints[0].accepts[0].amount, "10000");
+    assert.equal(disc.endpoints[0].accepts[0].asset, USDC_BASE);
+    assert.equal(disc.endpoints[0].accepts[0].payTo, PAY_BASE);
+    assert.deepEqual(
+      {
+        name: disc.endpoints[0].accepts[0].extra.name,
+        version: disc.endpoints[0].accepts[0].extra.version
+      },
+      { name: "USD Coin", version: "2" }
+    );
+    assert.equal(
+      disc.endpoints[0].accepts[1].network,
+      "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+    );
+    assert.equal(disc.endpoints[0].accepts[1].amount, "10000");
+    assert.equal(disc.endpoints[0].accepts[1].asset, USDC_SOL);
+    assert.equal(disc.endpoints[0].accepts[1].payTo, PAY_SOL);
+    assert.equal(disc.endpoints[0].accepts[1].extra.feePayer, liveFeePayer);
+
+    // 2) No payment header -> 402 + base64 PAYMENT-REQUIRED (0 KV writes)
+    const chalRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops"),
+      env
+    );
+    assert.equal(chalRes.status, 402);
+    const chalHeader = chalRes.headers.get("payment-required");
+    assert.ok(chalHeader, "402 response must include PAYMENT-REQUIRED header");
+    const decodedHeader = JSON.parse(Buffer.from(chalHeader, "base64").toString("utf8"));
+    const chalBody = await chalRes.json();
+    assert.equal(chalBody.x402Version, 2);
+    assert.equal(chalBody.resource.url, "https://yield.monis.dpdns.org/api/x402/loops");
+    assert.equal(chalBody.accepts.length, 2);
+    assert.equal(chalBody.accepts[0].amount, "10000");
+    assert.equal(chalBody.accepts[1].amount, "10000");
+    assert.deepEqual(decodedHeader, chalBody);
+    assert.equal(kv.store.size, 0, "402 challenge must perform 0 KV writes");
+    assert.equal(facilitatorCalls.length, 0);
+
+    // 3) Malformed base64 & unsupported network -> 402
+    const badB64Res = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": "%%%not-base64%%%" }
+      }),
+      env
+    );
+    assert.equal(badB64Res.status, 402);
+    assert.equal((await badB64Res.json()).error, "invalid_payment_payload");
+
+    const badNetHeader = Buffer.from(
+      JSON.stringify({ x402Version: 2, network: "eip155:137", payload: {} })
+    ).toString("base64");
+    const badNetRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": badNetHeader }
+      }),
+      env
+    );
+    assert.equal(badNetRes.status, 402);
+    assert.equal((await badNetRes.json()).error, "unsupported_network");
+
+    // 4) Fail-closed verify (invalid, then network error) -> 402, 0 KV writes
+    const baseSigHeader = Buffer.from(
+      JSON.stringify({
+        x402Version: 2,
+        accepted: { network: "eip155:8453", scheme: "exact" },
+        payload: { signature: "0xdeadbeef", payer: buyerBase }
+      })
+    ).toString("base64");
+
+    verifyResponse = { isValid: false, invalidReason: "invalid_signature" };
+    const verifyFailRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(verifyFailRes.status, 402);
+    assert.equal((await verifyFailRes.json()).error, "payment_verification_failed");
+    assert.equal(kv.store.size, 0, "Failed verify must perform 0 KV writes");
+
+    throwOn = "verify";
+    const verifyThrowRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(verifyThrowRes.status, 402);
+    assert.equal((await verifyThrowRes.json()).error, "payment_verification_failed");
+    throwOn = null;
+
+    // 5) Fail-closed settle (failure, missing tx, network error) -> 402, 0 KV writes
+    verifyResponse = { isValid: true };
+    settleResponse = { success: false, errorReason: "insufficient_funds" };
+    const settleFailRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(settleFailRes.status, 402);
+    assert.equal((await settleFailRes.json()).error, "payment_settlement_failed");
+
+    settleResponse = { success: true };
+    const missingTxRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(missingTxRes.status, 402);
+    assert.equal((await missingTxRes.json()).error, "payment_settlement_failed");
+    assert.equal(kv.store.size, 0, "Failed settle must perform 0 KV writes");
+
+    throwOn = "settle";
+    const settleThrowRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(settleThrowRes.status, 402);
+    assert.equal((await settleThrowRes.json()).error, "payment_settlement_failed");
+    throwOn = null;
+    settleResponse = null;
+
+    // 6) Valid Base v2 -> 200 + full Pro dataset + PAYMENT-RESPONSE
+    facilitatorCalls.length = 0;
+    const baseRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops?minLiquidityUsd=0", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(baseRes.status, 200);
+    assert.equal(baseRes.headers.get("cache-control"), "no-store");
+    assert.equal(facilitatorCalls.length, 2);
+    assert.equal(facilitatorCalls[0].path, "/verify");
+    assert.equal(facilitatorCalls[1].path, "/settle");
+    assert.equal(facilitatorCalls[0].body.x402Version, 2);
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.amount, "10000");
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.network, "eip155:8453");
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.asset, USDC_BASE);
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.payTo, PAY_BASE);
+    const baseReceiptHdr = baseRes.headers.get("payment-response");
+    assert.ok(baseReceiptHdr, "200 response must include PAYMENT-RESPONSE header");
+    const baseReceipt = JSON.parse(Buffer.from(baseReceiptHdr, "base64").toString("utf8"));
+    assert.equal(baseReceipt.success, true);
+    assert.equal(baseReceipt.transaction, baseTx);
+    assert.equal(baseReceipt.amount, "10000");
+    assert.equal(baseReceipt.asset, USDC_BASE);
+    assert.equal(baseReceipt.payTo, PAY_BASE);
+
+    const baseBody = await baseRes.json();
+    assert.equal(baseBody.ok, true);
+    assert.equal(baseBody.tier, "pro");
+    assert.equal(baseBody.access, "x402");
+    assert.equal(baseBody.paymentMethod, "x402");
+    assert.equal(baseBody.payment.chain, "base");
+    assert.equal(baseBody.payment.transaction, baseTx);
+    assert.equal(baseBody.payment.amountAtomic, "10000");
+    assert.equal(baseBody.payment.amountUsdc, 0.01);
+    assert.ok(baseBody.yields.length >= 5);
+    assert.ok(baseBody.yields.some((y) => y.name === "tinyPool"));
+    assert.ok(
+      baseBody.yields.every(
+        (y) => typeof y.loop3xNetApr === "number" && typeof y.loop5xNetApr === "number"
+      )
+    );
+    assert.ok(baseBody.utilizationWatch.length >= 3);
+    assert.ok(
+      baseBody.utilizationWatch.every(
+        (m) => typeof m.utilizationPct === "number" && typeof m.riskLevel === "string"
+      )
+    );
+    assert.equal(baseBody.upgrade, undefined);
+    assert.equal(kv.store.size, 1);
+
+    // 7) Replay of the same settled Base txHash -> 409 tx_already_used
+    const replayRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops", {
+        headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+      }),
+      env
+    );
+    assert.equal(replayRes.status, 409);
+    const replayBody = await replayRes.json();
+    assert.equal(replayBody.error, "tx_already_used");
+    assert.equal(replayBody.yields, undefined);
+    assert.equal(kv.store.size, 1);
+
+    // 8) Valid Solana v1 (legacy X-PAYMENT) -> 200 + full Pro dataset + receipts
+    const solV1Header = Buffer.from(
+      JSON.stringify({
+        x402Version: 1,
+        network: "solana",
+        payload: { transaction: "base64-signed-sol-tx" }
+      })
+    ).toString("base64");
+    settleResponse = {
+      success: true,
+      transaction: solSig,
+      payer: "SolPayerWallet1111111111111111111111111111"
+    };
+    facilitatorCalls.length = 0;
+    const solRes = await worker.fetch(
+      new Request(
+        "https://yield.monis.dpdns.org/api/x402/loops?chain=ethereum&directOnly=true",
+        { headers: { "X-PAYMENT": solV1Header } }
+      ),
+      env
+    );
+    assert.equal(solRes.status, 200);
+    assert.equal(facilitatorCalls[0].body.x402Version, 1);
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.maxAmountRequired, "10000");
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.network, "solana");
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.asset, USDC_SOL);
+    assert.equal(facilitatorCalls[0].body.paymentRequirements.payTo, PAY_SOL);
+    assert.equal(
+      facilitatorCalls[0].body.paymentRequirements.extra.feePayer,
+      liveFeePayer
+    );
+    assert.ok(solRes.headers.get("payment-response"));
+    assert.ok(solRes.headers.get("x-payment-response"));
+    const solBody = await solRes.json();
+    assert.equal(solBody.payment.chain, "solana");
+    assert.equal(solBody.payment.version, 1);
+    assert.equal(solBody.payment.transaction, solSig);
+    assert.equal(solBody.payment.amountAtomic, "10000");
+    assert.ok(
+      solBody.yields.every(
+        (y) => y.chain === "ethereum" && y.borrowSource === "morpho_pt_direct"
+      )
+    );
+    assert.equal(kv.store.size, 2);
+
+    // 9) CSV export with PAYMENT-RESPONSE header
+    settleResponse = { success: true, transaction: solSig2 };
+    const csvRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/x402/loops?format=csv", {
+        headers: { "X-PAYMENT": solV1Header }
+      }),
+      env
+    );
+    assert.equal(csvRes.status, 200);
+    assert.match(csvRes.headers.get("content-type"), /text\/csv/);
+    assert.ok(csvRes.headers.get("payment-response"));
+    assert.ok(csvRes.headers.get("x-payment-response"));
+    assert.match(await csvRes.text(), /^chain,pool,expiry_date/);
+
+    // 10) Discovery falls back to the static PayAI feePayer when /supported fails
+    resetX402FeePayerCache();
+    failSupported = true;
+    const fallbackDisc = await (
+      await worker.fetch(new Request("https://yield.monis.dpdns.org/.well-known/x402"), env)
+    ).json();
+    assert.equal(fallbackDisc.feePayer, "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww");
+
+    // 11) Landing page mentions x402 agent billing
+    const landingHtml = await (
+      await worker.fetch(new Request("https://yield.monis.dpdns.org/"), env)
+    ).text();
+    assert.match(landingHtml, /Automated Agent Billing \(x402\)/);
+    assert.match(landingHtml, /\/\.well-known\/x402/);
+    assert.match(landingHtml, /\/api\/x402\/loops/);
+    assert.match(landingHtml, /\$0\.01 USDC/);
   });
 
   it("passes bundle budget, zero-dependency, and manifest checks", () => {

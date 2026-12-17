@@ -131,6 +131,7 @@ const BASE_RPCS = [
   "https://base.llamarpc.com"
 ];
 const SOL_RPCS = [
+  "https://api.mainnet-beta.solana.com",
   "https://solana-rpc.publicnode.com",
   "https://solana.api.pocket.network"
 ];
@@ -143,6 +144,25 @@ const PRO_RAW = 25_000_000n; // 25 USDC
 const PASS_DAYS = 7;
 const PRO_DAYS = 30;
 const TX_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const CHECKOUT_TTL_SECONDS = 1800; // 30 minutes
+const CHECKOUT_MIN_TS_SKEW_SECONDS = 15;
+const CHECKOUT_MAX_TS_GRACE_SECONDS = 300;
+const BASE_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export const X402_FACILITATOR_URL = "https://facilitator.payai.network";
+export const X402_FALLBACK_FEE_PAYER = "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww";
+export const X402_BASE_NETWORK_V2 = "eip155:8453";
+export const X402_BASE_NETWORK_V1 = "base";
+export const X402_SOL_NETWORK_V2 = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+export const X402_SOL_NETWORK_V1 = "solana";
+export const X402_BASE_ASSET_EXTRA = Object.freeze({ name: "USD Coin", version: "2" });
+export const X402_MAX_TIMEOUT_SECONDS = 120;
+export const X402_FEE_PAYER_TTL_MS = 5 * 60 * 1000;
+export const X402_LOOPS_PRICE_ATOMIC = "10000";
+export const X402_LOOPS_PRICE_USDC = 0.01;
+const X402_LOOPS_PATH = "/api/x402/loops";
+const X402_REPLAY_PREFIX = "x402:tx:";
 
 const DEFAULT_MIN_LIQUIDITY_USD = 100_000;
 const UTILIZATION_WATCH_PCT = 80;
@@ -172,7 +192,9 @@ const PLANS = [
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
-  "access-control-allow-headers": "content-type,authorization,mcp-protocol-version",
+  "access-control-allow-headers":
+    "content-type,authorization,mcp-protocol-version,PAYMENT-SIGNATURE,X-PAYMENT",
+  "access-control-expose-headers": "PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
   "access-control-max-age": "86400"
 };
 
@@ -230,6 +252,49 @@ function formatUsdcRaw(raw) {
   return (Number(raw) / 10 ** USDC_DECIMALS).toFixed(2);
 }
 
+function formatMicrosToUsdc(micros) {
+  const n = typeof micros === "bigint" ? micros : BigInt(micros);
+  const neg = n < 0n;
+  const abs = neg ? -n : n;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, "0");
+  return `${neg ? "-" : ""}${whole.toString()}.${frac}`;
+}
+
+function randomHex(byteLength = 8) {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomMicroSuffix() {
+  const buf = new Uint32Array(1);
+  const range = 9999;
+  const limit = 0x100000000 - (0x100000000 % range);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) return (buf[0] % range) + 1; // 1..9999 ($0.000001..$0.009999)
+  }
+}
+
+function resolvePlan(planInput) {
+  const raw =
+    planInput === undefined || planInput === null ? "" : String(planInput).trim().toLowerCase();
+  if (!raw || raw === "pass7" || raw === "pass") return PLANS[0];
+  if (raw === "pro30" || raw === "pro") return PLANS[1];
+  return null;
+}
+
+function getCheckoutSecret(env) {
+  const s = env?.PRO_HMAC_SECRET || env?.SIGNING_SECRET || "";
+  return typeof s === "string" ? s.trim() : "";
+}
+
+function getApiKeySecret(env) {
+  const s = env?.SIGNING_SECRET || env?.PRO_HMAC_SECRET || "";
+  return typeof s === "string" ? s.trim() : "";
+}
+
 function b64urlEncode(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let binary = "";
@@ -262,6 +327,22 @@ async function hmacSha256(secret, message) {
   );
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
   return new Uint8Array(signature);
+}
+
+async function hmacSha256Verify(secret, message, signatureBytes) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+  return crypto.subtle.verify(
+    "HMAC",
+    key,
+    signatureBytes,
+    new TextEncoder().encode(message)
+  );
 }
 
 async function sha256Hex(message) {
@@ -421,8 +502,9 @@ async function fetchJson(url, options = {}) {
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 8000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const doFetch = options.fetchImpl || globalThis.fetch;
   try {
-    const res = await globalThis.fetch(url, {
+    const res = await doFetch(url, {
       method: options.method || "GET",
       headers: {
         accept: "application/json",
@@ -443,12 +525,13 @@ async function fetchJson(url, options = {}) {
   }
 }
 
-async function rpcRaw(url, method, params) {
+async function rpcRaw(url, method, params, fetchImpl) {
   const payload = await fetchJson(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    timeoutMs: 9000
+    timeoutMs: 9000,
+    fetchImpl
   });
   if (payload?.error) {
     throw new Error(payload.error.message || `RPC error ${payload.error.code}`);
@@ -456,11 +539,11 @@ async function rpcRaw(url, method, params) {
   return payload?.result ?? null;
 }
 
-async function rpcFirst(urls, method, params) {
+async function rpcFirst(urls, method, params, fetchImpl) {
   let lastError;
   for (const url of urls) {
     try {
-      return await rpcRaw(url, method, params);
+      return await rpcRaw(url, method, params, fetchImpl);
     } catch (error) {
       lastError = error;
     }
@@ -527,7 +610,8 @@ async function authenticate(request, env) {
         "Pro key required. Send Authorization: Bearer loop_... or activate a pass at POST /api/activate."
     };
   }
-  if (!env.SIGNING_SECRET) {
+  const secret = getApiKeySecret(env);
+  if (!secret) {
     return {
       ok: false,
       status: 503,
@@ -535,7 +619,7 @@ async function authenticate(request, env) {
       message: "Pro authentication is not configured on this deployment."
     };
   }
-  const result = await verifyKey(match[1], env.SIGNING_SECRET);
+  const result = await verifyKey(match[1], secret);
   if (!result.ok) {
     return {
       ok: false,
@@ -548,6 +632,92 @@ async function authenticate(request, env) {
     };
   }
   return { ok: true, payload: result.payload, key: match[1] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Stateless HMAC-SHA256 Signed Checkout Intents (0 KV writes)         */
+/* ------------------------------------------------------------------ */
+
+export async function signCheckoutToken(payload, secret) {
+  if (!secret) throw new Error("Checkout signing secret is not configured");
+  const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = b64urlEncode(await hmacSha256(secret, body));
+  return `${body}.${sig}`;
+}
+
+export async function verifyCheckoutToken(token, secret, now = nowSec()) {
+  if (!secret || typeof token !== "string") {
+    return { ok: false, reason: "invalid" };
+  }
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot !== token.lastIndexOf(".")) {
+    return { ok: false, reason: "malformed" };
+  }
+  const body = token.slice(0, dot);
+  const sigText = token.slice(dot + 1);
+  if (!body || !sigText) {
+    return { ok: false, reason: "malformed" };
+  }
+  let sigBytes;
+  try {
+    sigBytes = b64urlDecode(sigText);
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  let valid = false;
+  try {
+    valid = await hmacSha256Verify(secret, body, sigBytes);
+  } catch {
+    return { ok: false, reason: "invalid_signature" };
+  }
+  if (!valid) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    payload.v !== 1 ||
+    typeof payload.id !== "string" ||
+    !payload.id.startsWith("pi_") ||
+    (payload.chain !== "base" && payload.chain !== "solana") ||
+    typeof payload.plan !== "string" ||
+    !Number.isSafeInteger(payload.exactAmountMicros) ||
+    typeof payload.iat !== "number" ||
+    !Number.isFinite(payload.iat) ||
+    typeof payload.exp !== "number" ||
+    !Number.isFinite(payload.exp) ||
+    typeof payload.n !== "string" ||
+    !payload.n
+  ) {
+    return { ok: false, reason: "malformed" };
+  }
+  const planObj = resolvePlan(payload.plan);
+  if (!planObj || planObj.id !== payload.plan) {
+    return { ok: false, reason: "malformed" };
+  }
+  const baseMicros = Number(planObj.raw);
+  if (payload.exactAmountMicros <= baseMicros || payload.exactAmountMicros > baseMicros + 9999) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (payload.payerAddress !== null && payload.payerAddress !== undefined) {
+    if (typeof payload.payerAddress !== "string") return { ok: false, reason: "malformed" };
+    if (payload.chain === "base" && !BASE_ADDRESS_RE.test(payload.payerAddress)) {
+      return { ok: false, reason: "malformed" };
+    }
+    if (payload.chain === "solana" && !SOLANA_ADDRESS_RE.test(payload.payerAddress)) {
+      return { ok: false, reason: "malformed" };
+    }
+  }
+  if (now > payload.exp) {
+    return { ok: false, reason: "expired", payload };
+  }
+  return { ok: true, payload, plan: planObj };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1222,6 +1392,9 @@ async function getSnapshot(env) {
       })
       .catch((error) => {
         snapshotCache.promise = null;
+        if (snapshotCache.data && Date.now() - snapshotCache.at < 600_000) {
+          return snapshotCache.data;
+        }
         throw error;
       });
   }
@@ -1236,7 +1409,17 @@ function paymentFail(status, code, message, details) {
   return { ok: false, status, code, message, details };
 }
 
-export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
+export async function verifyBasePayment(
+  txHash,
+  {
+    exactAmountMicros = null,
+    minTimestamp = null,
+    maxTimestamp = null,
+    payerAddress = null,
+    now = nowSec(),
+    fetchImpl = null
+  } = {}
+) {
   if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
     return paymentFail(
       400,
@@ -1247,7 +1430,7 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
 
   let receipt;
   try {
-    receipt = await rpcFirst(BASE_RPCS, "eth_getTransactionReceipt", [txHash]);
+    receipt = await rpcFirst(BASE_RPCS, "eth_getTransactionReceipt", [txHash], fetchImpl);
   } catch {
     return paymentFail(
       502,
@@ -1262,16 +1445,27 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
     return paymentFail(422, "tx_failed", "This transaction reverted on-chain.");
   }
 
+  const expectedPayer = payerAddress ? String(payerAddress).trim().toLowerCase() : null;
   let total = 0n;
+  let matchedPayerTotal = 0n;
+  const senders = new Set();
   for (const log of Array.isArray(receipt.logs) ? receipt.logs : []) {
     if (String(log.address || "").toLowerCase() !== USDC_BASE.toLowerCase()) continue;
     const topics = Array.isArray(log.topics) ? log.topics : [];
     if (String(topics[0] || "").toLowerCase() !== TRANSFER_TOPIC) continue;
     if (topics.length < 3) continue;
+    const from = `0x${String(topics[1]).slice(-40).toLowerCase()}`;
     const to = `0x${String(topics[2]).slice(-40).toLowerCase()}`;
     if (to !== PAY_BASE.toLowerCase()) continue;
     try {
-      total += BigInt(log.data || "0x0");
+      const val = BigInt(log.data || "0x0");
+      if (val > 0n) {
+        total += val;
+        senders.add(from);
+        if (expectedPayer && from === expectedPayer) {
+          matchedPayerTotal += val;
+        }
+      }
     } catch {
       /* ignore malformed log */
     }
@@ -1284,7 +1478,22 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
       "No USDC Transfer to the LoopGuard Base payTo address was found in this transaction."
     );
   }
-  if (total < MIN_PASS_RAW) {
+  if (exactAmountMicros !== null && exactAmountMicros !== undefined) {
+    const expected = BigInt(exactAmountMicros);
+    if (total !== expected) {
+      return paymentFail(
+        422,
+        "exact_amount_mismatch",
+        `Received ${formatMicrosToUsdc(total)} USDC; expected exact checkout amount ${formatMicrosToUsdc(expected)} USDC.`,
+        {
+          amountMicros: total.toString(),
+          expectedAmountMicros: expected.toString(),
+          amountUsdc: formatMicrosToUsdc(total),
+          expectedAmountUsdc: formatMicrosToUsdc(expected)
+        }
+      );
+    }
+  } else if (total < MIN_PASS_RAW) {
     return paymentFail(
       402,
       "insufficient_amount",
@@ -1293,27 +1502,66 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
     );
   }
 
+  if (expectedPayer && matchedPayerTotal !== total) {
+    return paymentFail(
+      422,
+      "payer_mismatch",
+      "Base USDC sender does not match the checkout payerAddress.",
+      { expectedPayer, observedSenders: Array.from(senders) }
+    );
+  }
+
+  const requireTimestamp =
+    (minTimestamp !== null && minTimestamp !== undefined) ||
+    (maxTimestamp !== null && maxTimestamp !== undefined);
   let timestamp = 0;
   try {
-    const block = await rpcFirst(BASE_RPCS, "eth_getBlockByNumber", [
-      receipt.blockNumber,
-      false
-    ]);
+    const block = await rpcFirst(
+      BASE_RPCS,
+      "eth_getBlockByNumber",
+      [receipt.blockNumber, false],
+      fetchImpl
+    );
     if (block?.timestamp) timestamp = Number(BigInt(block.timestamp));
   } catch {
-    /* timestamp is optional */
+    timestamp = 0;
+  }
+  if (requireTimestamp && !timestamp) {
+    return paymentFail(
+      502,
+      "block_timestamp_unavailable",
+      "Could not verify Base block timestamp for checkout window. Try again shortly."
+    );
   }
   if (timestamp) {
-    const age = now - timestamp;
-    if (age > TX_MAX_AGE_SECONDS) {
+    if (minTimestamp !== null && minTimestamp !== undefined && timestamp < minTimestamp) {
       return paymentFail(
         422,
-        "tx_too_old",
-        "This transaction is older than 30 days and cannot activate a new pass."
+        "tx_predates_checkout",
+        "Transaction predates this checkout session. Generate a checkout first, then send USDC.",
+        { timestamp, minTimestamp }
       );
     }
-    if (age < -300) {
-      return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+    if (maxTimestamp !== null && maxTimestamp !== undefined && timestamp > maxTimestamp) {
+      return paymentFail(
+        422,
+        "tx_after_checkout_expiry",
+        "Transaction occurred after this checkout session expired.",
+        { timestamp, maxTimestamp }
+      );
+    }
+    if (!requireTimestamp) {
+      const age = now - timestamp;
+      if (age > TX_MAX_AGE_SECONDS) {
+        return paymentFail(
+          422,
+          "tx_too_old",
+          "This transaction is older than 30 days and cannot activate a new pass."
+        );
+      }
+      if (age < -300) {
+        return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+      }
     }
   }
 
@@ -1323,12 +1571,24 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
     txHash: txHash.toLowerCase(),
     amountUsdc: Number(total) / 10 ** USDC_DECIMALS,
     amountRaw: total.toString(),
+    amountMicros: Number(total),
+    payerAddress: expectedPayer || Array.from(senders)[0] || null,
     blockNumber: receipt.blockNumber,
     timestamp: timestamp || null
   };
 }
 
-export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
+export async function verifySolanaPayment(
+  signature,
+  {
+    exactAmountMicros = null,
+    minTimestamp = null,
+    maxTimestamp = null,
+    payerAddress = null,
+    now = nowSec(),
+    fetchImpl = null
+  } = {}
+) {
   if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
     return paymentFail(
       400,
@@ -1339,14 +1599,19 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
 
   let tx;
   try {
-    tx = await rpcFirst(SOL_RPCS, "getTransaction", [
-      signature,
-      {
-        encoding: "jsonParsed",
-        maxSupportedTransactionVersion: 0,
-        commitment: "confirmed"
-      }
-    ]);
+    tx = await rpcFirst(
+      SOL_RPCS,
+      "getTransaction",
+      [
+        signature,
+        {
+          encoding: "jsonParsed",
+          maxSupportedTransactionVersion: 0,
+          commitment: "confirmed"
+        }
+      ],
+      fetchImpl
+    );
   } catch {
     return paymentFail(
       502,
@@ -1363,18 +1628,22 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
 
   const pre = Array.isArray(tx.meta?.preTokenBalances) ? tx.meta.preTokenBalances : [];
   const post = Array.isArray(tx.meta?.postTokenBalances) ? tx.meta.postTokenBalances : [];
-  const balanceForPayTo = (balances) =>
-    balances.reduce((sum, balance) => {
-      if (String(balance.mint || "") !== USDC_SOL) return sum;
-      if (String(balance.owner || "") !== PAY_SOL) return sum;
-      try {
-        return sum + BigInt(balance.uiTokenAmount?.amount || "0");
-      } catch {
-        return sum;
-      }
-    }, 0n);
+  const balanceByOwner = (balances) => {
+    const map = new Map();
+    for (const balance of balances) {
+      if (String(balance.mint || "") !== USDC_SOL) continue;
+      const owner = String(balance.owner || "");
+      if (!owner) continue;
+      const rawStr = String(balance.uiTokenAmount?.amount ?? "0").trim();
+      if (!/^\d+$/.test(rawStr)) continue;
+      map.set(owner, (map.get(owner) || 0n) + BigInt(rawStr));
+    }
+    return map;
+  };
 
-  const delta = balanceForPayTo(post) - balanceForPayTo(pre);
+  const preByOwner = balanceByOwner(pre);
+  const postByOwner = balanceByOwner(post);
+  const delta = (postByOwner.get(PAY_SOL) || 0n) - (preByOwner.get(PAY_SOL) || 0n);
   if (delta <= 0n) {
     return paymentFail(
       422,
@@ -1382,7 +1651,22 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
       "No positive USDC balance delta to the LoopGuard Solana payTo address was found."
     );
   }
-  if (delta < MIN_PASS_RAW) {
+  if (exactAmountMicros !== null && exactAmountMicros !== undefined) {
+    const expected = BigInt(exactAmountMicros);
+    if (delta !== expected) {
+      return paymentFail(
+        422,
+        "exact_amount_mismatch",
+        `Received ${formatMicrosToUsdc(delta)} USDC; expected exact checkout amount ${formatMicrosToUsdc(expected)} USDC.`,
+        {
+          amountMicros: delta.toString(),
+          expectedAmountMicros: expected.toString(),
+          amountUsdc: formatMicrosToUsdc(delta),
+          expectedAmountUsdc: formatMicrosToUsdc(expected)
+        }
+      );
+    }
+  } else if (delta < MIN_PASS_RAW) {
     return paymentFail(
       402,
       "insufficient_amount",
@@ -1391,18 +1675,80 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
     );
   }
 
-  const timestamp = Number(tx.blockTime || 0);
-  if (timestamp) {
-    const age = now - timestamp;
-    if (age > TX_MAX_AGE_SECONDS) {
+  const negativeDeltaOwners = new Set();
+  for (const owner of new Set([...preByOwner.keys(), ...postByOwner.keys()])) {
+    if (owner === PAY_SOL) continue;
+    if ((postByOwner.get(owner) || 0n) - (preByOwner.get(owner) || 0n) < 0n) {
+      negativeDeltaOwners.add(owner);
+    }
+  }
+  const firstKey = tx.transaction?.message?.accountKeys?.[0];
+  const feePayer =
+    typeof firstKey === "string"
+      ? firstKey
+      : firstKey && typeof firstKey.pubkey === "string"
+        ? firstKey.pubkey
+        : null;
+
+  const expectedPayer = payerAddress ? String(payerAddress).trim() : null;
+  if (expectedPayer) {
+    const payerMatched = negativeDeltaOwners.has(expectedPayer) || feePayer === expectedPayer;
+    if (!payerMatched) {
       return paymentFail(
         422,
-        "tx_too_old",
-        "This transaction is older than 30 days and cannot activate a new pass."
+        "payer_mismatch",
+        "Solana transaction payer does not match the checkout payerAddress.",
+        {
+          expectedPayer,
+          feePayer,
+          negativeDeltaOwners: Array.from(negativeDeltaOwners)
+        }
       );
     }
-    if (age < -300) {
-      return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+  }
+
+  const requireTimestamp =
+    (minTimestamp !== null && minTimestamp !== undefined) ||
+    (maxTimestamp !== null && maxTimestamp !== undefined);
+  const hasBlockTime =
+    typeof tx.blockTime === "number" && Number.isFinite(tx.blockTime) && tx.blockTime > 0;
+  const timestamp = hasBlockTime ? Math.floor(tx.blockTime) : 0;
+  if (requireTimestamp && !hasBlockTime) {
+    return paymentFail(
+      502,
+      "block_timestamp_unavailable",
+      "Solana transaction blockTime is unavailable; cannot verify checkout window."
+    );
+  }
+  if (hasBlockTime) {
+    if (minTimestamp !== null && minTimestamp !== undefined && timestamp < minTimestamp) {
+      return paymentFail(
+        422,
+        "tx_predates_checkout",
+        "Transaction predates this checkout session. Generate a checkout first, then send USDC.",
+        { timestamp, minTimestamp }
+      );
+    }
+    if (maxTimestamp !== null && maxTimestamp !== undefined && timestamp > maxTimestamp) {
+      return paymentFail(
+        422,
+        "tx_after_checkout_expiry",
+        "Transaction occurred after this checkout session expired.",
+        { timestamp, maxTimestamp }
+      );
+    }
+    if (!requireTimestamp) {
+      const age = now - timestamp;
+      if (age > TX_MAX_AGE_SECONDS) {
+        return paymentFail(
+          422,
+          "tx_too_old",
+          "This transaction is older than 30 days and cannot activate a new pass."
+        );
+      }
+      if (age < -300) {
+        return paymentFail(422, "tx_in_future", "Transaction timestamp is in the future.");
+      }
     }
   }
 
@@ -1412,17 +1758,20 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
     txHash: signature,
     amountUsdc: Number(delta) / 10 ** USDC_DECIMALS,
     amountRaw: delta.toString(),
+    amountMicros: Number(delta),
+    payerAddress: expectedPayer || Array.from(negativeDeltaOwners)[0] || feePayer || null,
     slot: tx.slot ?? null,
     timestamp: timestamp || null
   };
 }
 
-async function handleActivate(request, env) {
-  if (!env.SIGNING_SECRET) {
+async function handleCheckout(request, env) {
+  const secret = getCheckoutSecret(env);
+  if (!secret) {
     return errorResponse(
       503,
       "signing_not_configured",
-      "Activation is not enabled on this deployment (missing SIGNING_SECRET)."
+      "Checkout is not enabled on this deployment (missing PRO_HMAC_SECRET / SIGNING_SECRET)."
     );
   }
   let body;
@@ -1433,20 +1782,190 @@ async function handleActivate(request, env) {
   }
 
   const chain = String(body.chain || "").trim().toLowerCase();
-  const txHash = String(body.txHash || body.signature || "").trim();
   if (chain !== "base" && chain !== "solana") {
     return errorResponse(400, "invalid_chain", "chain must be 'base' or 'solana'.");
   }
+
+  const planObj = resolvePlan(body.plan);
+  if (!planObj) {
+    return errorResponse(
+      400,
+      "invalid_plan",
+      `plan must be one of: ${PLANS.map((p) => p.id).join(", ")}.`
+    );
+  }
+
+  let cleanPayer = null;
+  if (
+    body.payerAddress !== undefined &&
+    body.payerAddress !== null &&
+    String(body.payerAddress).trim() !== ""
+  ) {
+    const rawPayer = String(body.payerAddress).trim();
+    if (chain === "base") {
+      if (!BASE_ADDRESS_RE.test(rawPayer)) {
+        return errorResponse(
+          400,
+          "invalid_payer_address",
+          "Base payerAddress must be 0x followed by 40 hex characters."
+        );
+      }
+      cleanPayer = rawPayer.toLowerCase();
+    } else {
+      if (!SOLANA_ADDRESS_RE.test(rawPayer)) {
+        return errorResponse(
+          400,
+          "invalid_payer_address",
+          "Solana payerAddress must be a valid base58 address (32–44 characters)."
+        );
+      }
+      cleanPayer = rawPayer;
+    }
+  }
+
+  const now = nowSec();
+  const exp = now + CHECKOUT_TTL_SECONDS;
+  const exactAmountMicros = Number(planObj.raw) + randomMicroSuffix();
+  const exactAmountUsdc = formatMicrosToUsdc(exactAmountMicros);
+  const intentId = `pi_${randomHex(8)}`;
+  const payload = {
+    v: 1,
+    id: intentId,
+    chain,
+    plan: planObj.id,
+    exactAmountMicros,
+    payerAddress: cleanPayer,
+    iat: now,
+    exp,
+    n: randomHex(8)
+  };
+  const checkoutToken = await signCheckoutToken(payload, secret);
+
+  return jsonResponse(
+    {
+      ok: true,
+      checkoutToken,
+      intentId,
+      chain,
+      plan: planObj.id,
+      receiver: chain === "base" ? PAY_BASE : PAY_SOL,
+      usdcContract: chain === "base" ? USDC_BASE : USDC_SOL,
+      exactAmountMicros,
+      exactAmountUsdc,
+      payerAddress: cleanPayer,
+      createdAt: new Date(now * 1000).toISOString(),
+      expiresAt: new Date(exp * 1000).toISOString(),
+      expiresAtUnix: exp
+    },
+    201,
+    { "cache-control": "no-store" }
+  );
+}
+
+async function handleActivate(request, env) {
+  const checkoutSecret = getCheckoutSecret(env);
+  const keySecret = getApiKeySecret(env);
+  if (!checkoutSecret || !keySecret) {
+    return errorResponse(
+      503,
+      "signing_not_configured",
+      "Activation is not enabled on this deployment (missing PRO_HMAC_SECRET / SIGNING_SECRET)."
+    );
+  }
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
+  }
+
+  const checkoutToken = typeof body.checkoutToken === "string" ? body.checkoutToken.trim() : "";
+  if (!checkoutToken) {
+    return errorResponse(
+      400,
+      "checkout_intent_required",
+      "checkoutToken from POST /api/checkout is required. Generate a checkout amount first."
+    );
+  }
+
+  const currentNow = nowSec();
+  const verified = await verifyCheckoutToken(checkoutToken, checkoutSecret, currentNow);
+  if (!verified.ok) {
+    if (verified.reason === "expired") {
+      return errorResponse(
+        410,
+        "intent_expired",
+        "This checkout session has expired. Generate a new checkout via POST /api/checkout."
+      );
+    }
+    return errorResponse(
+      403,
+      "invalid_checkout_token",
+      "Invalid or tampered checkoutToken."
+    );
+  }
+
+  const { payload: intent, plan: planObj } = verified;
+  const chain = intent.chain;
+  const requestedChain = String(body.chain || "").trim().toLowerCase();
+  if (requestedChain && requestedChain !== chain) {
+    return errorResponse(
+      400,
+      "chain_mismatch",
+      `chain '${requestedChain}' does not match checkoutToken chain '${chain}'.`
+    );
+  }
+
+  const txHash = String(body.txHash || body.signature || "").trim();
   if (!txHash) {
     return errorResponse(400, "missing_tx_hash", "Provide the USDC transfer txHash.");
   }
+  if (chain === "base" && !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    return errorResponse(
+      400,
+      "invalid_tx_hash",
+      "Base transaction hash must be 0x followed by 64 hex characters."
+    );
+  }
+  if (chain === "solana" && !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(txHash)) {
+    return errorResponse(
+      400,
+      "invalid_tx_hash",
+      "Solana signature must be base58 and 64–88 characters long."
+    );
+  }
 
+  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
+  try {
+    const seenRaw = await kvGet(env, replayKey);
+    if (seenRaw) {
+      return errorResponse(
+        409,
+        "tx_already_used",
+        "This transaction has already been used to activate a LoopGuard key."
+      );
+    }
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Replay protection store is temporarily unavailable. Try again shortly."
+    );
+  }
+
+  const verifyOpts = {
+    exactAmountMicros: intent.exactAmountMicros,
+    minTimestamp: intent.iat - CHECKOUT_MIN_TS_SKEW_SECONDS,
+    maxTimestamp: intent.exp + CHECKOUT_MAX_TS_GRACE_SECONDS,
+    payerAddress: intent.payerAddress,
+    now: currentNow
+  };
   let proof;
   try {
     proof =
       chain === "base"
-        ? await verifyBasePayment(txHash)
-        : await verifySolanaPayment(txHash);
+        ? await verifyBasePayment(txHash, verifyOpts)
+        : await verifySolanaPayment(txHash, verifyOpts);
   } catch {
     return errorResponse(
       502,
@@ -1458,67 +1977,8 @@ async function handleActivate(request, env) {
     return errorResponse(proof.status, proof.code, proof.message, proof.details);
   }
 
-  const hasKv = isKvBound(env);
-  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
-  if (hasKv) {
-    try {
-      const seenRaw = await env.LOOPGUARD_KV.get(replayKey);
-      if (seenRaw) {
-        let seen = null;
-        try {
-          seen = JSON.parse(seenRaw);
-        } catch {
-          seen = null;
-        }
-        if (seen && typeof seen.apiKey === "string" && Number.isFinite(seen.exp)) {
-          if (seen.exp <= nowSec()) {
-            return errorResponse(
-              409,
-              "tx_already_used",
-              "This transaction's LoopGuard pass has already expired and cannot be reused."
-            );
-          }
-          return jsonResponse(
-            {
-              ok: true,
-              tier: seen.tier,
-              plan: seen.plan,
-              amountUsdc: seen.amountUsdc,
-              chain: seen.chain || chain,
-              txHash: seen.txHash || proof.txHash,
-              apiKey: seen.apiKey,
-              expiresAt: seen.expiresAt || new Date(seen.exp * 1000).toISOString(),
-              expiresInDays: seen.expiresInDays,
-              usage: {
-                authorization: `Bearer ${seen.apiKey}`,
-                endpoints: [
-                  "GET /api/pro/yields",
-                  "GET /api/pro/alerts",
-                  "POST /api/pro/alerts",
-                  "POST /mcp"
-                ]
-              },
-              replayProtection: true,
-              replayed: true,
-              note: "Returned existing key for this transaction (idempotent replay protection)."
-            },
-            200,
-            { "cache-control": "no-store" }
-          );
-        }
-        return errorResponse(
-          409,
-          "tx_already_used",
-          "This transaction has already been used to activate a LoopGuard key."
-        );
-      }
-    } catch {
-      /* KV read failed; fall through to stateless minting */
-    }
-  }
-
-  const tier = proof.amountUsdc >= 25 ? "pro" : "pass";
-  const days = tier === "pro" ? PRO_DAYS : PASS_DAYS;
+  const tier = planObj.id === "pro30" ? "pro" : "pass";
+  const days = planObj.days;
   const plan = tier === "pro" ? "$25 / 30 days" : "$9 / 7 days";
   const issuedAt = nowSec();
   const expires = issuedAt + days * 86400;
@@ -1531,31 +1991,37 @@ async function handleActivate(request, env) {
     iat: issuedAt,
     chain,
     tx: txHash.toLowerCase(),
-    amt: amountUsdc
+    amt: amountUsdc,
+    pi: intent.id
   };
-  const apiKey = await signKey(payload, env.SIGNING_SECRET);
+  const apiKey = await signKey(payload, keySecret);
 
-  if (hasKv) {
-    try {
-      await env.LOOPGUARD_KV.put(
-        replayKey,
-        JSON.stringify({
-          at: issuedAt,
-          exp: expires,
-          expiresAt,
-          expiresInDays: days,
-          tier,
-          plan,
-          amountUsdc,
-          chain,
-          txHash: proof.txHash,
-          apiKey
-        }),
-        { expirationTtl: TX_MAX_AGE_SECONDS }
-      );
-    } catch {
-      /* KV optional */
-    }
+  try {
+    await kvPut(
+      env,
+      replayKey,
+      {
+        at: issuedAt,
+        exp: expires,
+        expiresAt,
+        expiresInDays: days,
+        intentId: intent.id,
+        tier,
+        plan,
+        planId: planObj.id,
+        exactAmountMicros: intent.exactAmountMicros,
+        amountUsdc,
+        chain,
+        txHash: proof.txHash
+      },
+      { expirationTtl: TX_MAX_AGE_SECONDS }
+    );
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Could not persist replay protection record. Try again shortly."
+    );
   }
 
   return jsonResponse(
@@ -1563,7 +2029,10 @@ async function handleActivate(request, env) {
       ok: true,
       tier,
       plan,
+      planId: planObj.id,
+      intentId: intent.id,
       amountUsdc,
+      exactAmountMicros: intent.exactAmountMicros,
       chain,
       txHash: proof.txHash,
       apiKey,
@@ -1578,13 +2047,602 @@ async function handleActivate(request, env) {
           "POST /mcp"
         ]
       },
-      replayProtection: Boolean(hasKv),
+      replayProtection: true,
       replayed: false,
       note: "Store this key securely. It is stateless and valid until expiry."
     },
     200,
     { "cache-control": "no-store" }
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* x402 v2+v1 Pay-Per-Call Micro-Payment Endpoint & Discovery          */
+/* ------------------------------------------------------------------ */
+
+let x402FeePayerCache = { value: null, expiresAt: 0 };
+
+export function resetX402FeePayerCache() {
+  x402FeePayerCache = { value: null, expiresAt: 0 };
+}
+
+function x402Base64EncodeUtf8(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  let binary = "";
+  const chunk = 0x2000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function x402Base64DecodeUtf8(value) {
+  const binary = atob(String(value || "").trim());
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function x402Base64Json(obj) {
+  return x402Base64EncodeUtf8(JSON.stringify(obj));
+}
+
+function x402DecodeJsonBase64(raw) {
+  return JSON.parse(x402Base64DecodeUtf8(raw));
+}
+
+async function x402FetchJson(url, init = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  try {
+    const res = await globalThis.fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { ok: res.ok, status: res.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractX402SolanaFeePayer(supported) {
+  const kinds = Array.isArray(supported?.kinds) ? supported.kinds : [];
+  const v2 = kinds.find(
+    (k) =>
+      k &&
+      k.x402Version === 2 &&
+      k.scheme === "exact" &&
+      k.network === X402_SOL_NETWORK_V2 &&
+      typeof k.extra?.feePayer === "string" &&
+      k.extra.feePayer.trim()
+  );
+  if (v2) return v2.extra.feePayer.trim();
+  const v1 = kinds.find(
+    (k) =>
+      k &&
+      k.x402Version === 1 &&
+      k.scheme === "exact" &&
+      k.network === X402_SOL_NETWORK_V1 &&
+      typeof k.extra?.feePayer === "string" &&
+      k.extra.feePayer.trim()
+  );
+  if (v1) return v1.extra.feePayer.trim();
+  return null;
+}
+
+export async function getX402FeePayer(options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  if (!options.force && x402FeePayerCache.value && x402FeePayerCache.expiresAt > nowMs) {
+    return { feePayer: x402FeePayerCache.value, source: "cache" };
+  }
+  const facilitator = String(options.facilitatorUrl || X402_FACILITATOR_URL).replace(/\/+$/, "");
+  try {
+    const res = await x402FetchJson(
+      `${facilitator}/supported`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        }
+      },
+      5000
+    );
+    const feePayer = res.ok ? extractX402SolanaFeePayer(res.json) : null;
+    if (feePayer) {
+      x402FeePayerCache = { value: feePayer, expiresAt: nowMs + X402_FEE_PAYER_TTL_MS };
+      return { feePayer, source: "live" };
+    }
+  } catch {
+    // Fall through to cached or static fallback feePayer.
+  }
+  return {
+    feePayer: x402FeePayerCache.value || X402_FALLBACK_FEE_PAYER,
+    source: x402FeePayerCache.value ? "stale-cache" : "fallback"
+  };
+}
+
+function x402LoopsDescription() {
+  return "LoopGuard Pro Per-Call Dataset: full top-100 Pendle PT fixed-yield x Morpho Blue leveraged 3x/5x loop opportunities and top-40 lending utilization / liquidation-risk watch markets.";
+}
+
+function buildX402Accept(resourceUrl, feePayer, chain, version = 2) {
+  const description = x402LoopsDescription();
+  const atomic = X402_LOOPS_PRICE_ATOMIC;
+  if (chain === "base") {
+    if (version === 1) {
+      return {
+        scheme: "exact",
+        network: X402_BASE_NETWORK_V1,
+        maxAmountRequired: atomic,
+        resource: resourceUrl,
+        description,
+        mimeType: "application/json",
+        payTo: PAY_BASE,
+        maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+        asset: USDC_BASE,
+        extra: { ...X402_BASE_ASSET_EXTRA }
+      };
+    }
+    return {
+      scheme: "exact",
+      network: X402_BASE_NETWORK_V2,
+      amount: atomic,
+      asset: USDC_BASE,
+      payTo: PAY_BASE,
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      extra: {
+        ...X402_BASE_ASSET_EXTRA,
+        mimeType: "application/json",
+        resource: resourceUrl,
+        description
+      }
+    };
+  }
+  if (version === 1) {
+    return {
+      scheme: "exact",
+      network: X402_SOL_NETWORK_V1,
+      maxAmountRequired: atomic,
+      resource: resourceUrl,
+      description,
+      mimeType: "application/json",
+      payTo: PAY_SOL,
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      asset: USDC_SOL,
+      extra: { feePayer }
+    };
+  }
+  return {
+    scheme: "exact",
+    network: X402_SOL_NETWORK_V2,
+    amount: atomic,
+    asset: USDC_SOL,
+    payTo: PAY_SOL,
+    maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+    extra: {
+      feePayer,
+      mimeType: "application/json",
+      resource: resourceUrl,
+      description
+    }
+  };
+}
+
+function buildX402ChallengePayload(resourceUrl, feePayer) {
+  const description = x402LoopsDescription();
+  const baseAccept = buildX402Accept(resourceUrl, feePayer, "base", 2);
+  const solanaAccept = buildX402Accept(resourceUrl, feePayer, "solana", 2);
+  return {
+    x402Version: 2,
+    error: "Payment required",
+    resource: {
+      url: resourceUrl,
+      description,
+      mimeType: "application/json"
+    },
+    accepts: [baseAccept, solanaAccept],
+    extensions: {
+      bazaar: {
+        info: {
+          input: { type: "http", method: "GET", queryParams: { limit: "25" } },
+          output: { type: "json", example: { tier: "pro", count: 25, loops: [{ market: "PT-sUSDe", lender: "Morpho Blue", maxSafeLeverage: 5.5, netApyPct: 19.2 }] } }
+        },
+        schema: {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            input: { type: "object", properties: { type: { const: "http" }, method: { enum: ["GET"] } }, required: ["type", "method"] },
+            output: { type: "object", properties: { type: { const: "json" } }, required: ["type"] }
+          },
+          required: ["input"]
+        }
+      }
+    }
+  };
+}
+
+function normalizeX402PayloadNetwork(paymentPayload) {
+  const raw = paymentPayload?.network ?? paymentPayload?.accepted?.network ?? null;
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  const lower = s.toLowerCase();
+  if (lower === X402_BASE_NETWORK_V1 || lower === X402_BASE_NETWORK_V2) {
+    return "base";
+  }
+  if (lower === X402_SOL_NETWORK_V1 || s === X402_SOL_NETWORK_V2) {
+    return "solana";
+  }
+  return null;
+}
+
+function detectX402Version(headerName, paymentPayload) {
+  if (paymentPayload?.x402Version === 1) return 1;
+  if (paymentPayload?.x402Version === 2) return 2;
+  return headerName === "X-PAYMENT" ? 1 : 2;
+}
+
+async function handleX402Discovery(request, env) {
+  const reqUrl = new URL(request.url);
+  const publicBase = (env?.PUBLIC_BASE_URL || reqUrl.origin || BASE_URL).replace(/\/+$/, "");
+  const fee = await getX402FeePayer();
+  const resourceUrl = `${publicBase}${X402_LOOPS_PATH}`;
+  const description = x402LoopsDescription();
+  const endpoint = {
+    id: "loops",
+    name: "LoopGuard Pro Loops & Liquidation-Risk Dataset (Per-Call)",
+    method: "GET",
+    url: resourceUrl,
+    description,
+    price: {
+      amountAtomic: X402_LOOPS_PRICE_ATOMIC,
+      amountUsd: X402_LOOPS_PRICE_USDC.toFixed(2),
+      asset: "USDC",
+      decimals: USDC_DECIMALS
+    },
+    accepts: [
+      buildX402Accept(resourceUrl, fee.feePayer, "base", 2),
+      buildX402Accept(resourceUrl, fee.feePayer, "solana", 2)
+    ]
+  };
+
+  return jsonResponse(
+    {
+      version: 1,
+      x402Version: 2,
+      kind: "resource-server",
+      service: SERVICE,
+      name: "LoopGuard",
+      serviceVersion: VERSION,
+      description:
+        "Pay-per-call x402 USDC micro-payment endpoint for the full LoopGuard Pro Pendle PT x Morpho Blue loop opportunity and liquidation-risk dataset ($0.01 per call) on Base Mainnet and Solana Mainnet.",
+      facilitator: X402_FACILITATOR_URL,
+      feePayer: fee.feePayer,
+      scheme: "exact",
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      networks: [X402_BASE_NETWORK_V2, X402_SOL_NETWORK_V2, X402_BASE_NETWORK_V1, X402_SOL_NETWORK_V1],
+      payToByChain: {
+        base: PAY_BASE,
+        solana: PAY_SOL
+      },
+      assetsByChain: {
+        base: USDC_BASE,
+        solana: USDC_SOL
+      },
+      headers: {
+        paymentSignature: "PAYMENT-SIGNATURE",
+        legacyPayment: "X-PAYMENT",
+        paymentRequired: "PAYMENT-REQUIRED",
+        paymentResponse: "PAYMENT-RESPONSE",
+        legacyPaymentResponse: "X-PAYMENT-RESPONSE"
+      },
+      resources: [resourceUrl],
+      endpoints: [endpoint],
+      instructions:
+        "GET /api/x402/loops without a PAYMENT-SIGNATURE header to receive HTTP 402 + base64 PAYMENT-REQUIRED challenge. Sign the Base (eip155:8453) or Solana (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) USDC payment and retry with PAYMENT-SIGNATURE to receive the full Pro loop and liquidation-risk dataset in one atomic request."
+    },
+    200,
+    {
+      "cache-control": "public, max-age=300"
+    }
+  );
+}
+
+async function handleX402Loops(request, env) {
+  const reqUrl = new URL(request.url);
+  const publicBase = (env?.PUBLIC_BASE_URL || reqUrl.origin || BASE_URL).replace(/\/+$/, "");
+  const resourceUrl = `${publicBase}${X402_LOOPS_PATH}`;
+  const facilitator = X402_FACILITATOR_URL;
+  const sigHeader = request.headers.get("PAYMENT-SIGNATURE");
+  const legacyHeader = request.headers.get("X-PAYMENT");
+  const rawPayment = sigHeader || legacyHeader;
+  const fee = await getX402FeePayer();
+
+  if (!rawPayment || request.method === "HEAD") {
+    const challenge = buildX402ChallengePayload(resourceUrl, fee.feePayer);
+    const res = jsonResponse(challenge, 402, {
+      "PAYMENT-REQUIRED": x402Base64Json(challenge),
+      "cache-control": "no-store"
+    });
+    return request.method === "HEAD" ? new Response(null, { status: 402, headers: res.headers }) : res;
+  }
+
+  let paymentPayload;
+  try {
+    paymentPayload = x402DecodeJsonBase64(rawPayment);
+  } catch {
+    return errorResponse(
+      402,
+      "invalid_payment_payload",
+      "Malformed payment header: expected base64-encoded JSON."
+    );
+  }
+  if (!paymentPayload || typeof paymentPayload !== "object" || Array.isArray(paymentPayload)) {
+    return errorResponse(
+      402,
+      "invalid_payment_payload",
+      "Malformed payment payload: expected a JSON object."
+    );
+  }
+
+  const chain = normalizeX402PayloadNetwork(paymentPayload);
+  if (!chain) {
+    return errorResponse(
+      402,
+      "unsupported_network",
+      `Unsupported payment network. Expected Base (${X402_BASE_NETWORK_V2}) or Solana (${X402_SOL_NETWORK_V2}).`
+    );
+  }
+
+  const version = detectX402Version(sigHeader ? "PAYMENT-SIGNATURE" : "X-PAYMENT", paymentPayload);
+  const paymentRequirements = buildX402Accept(resourceUrl, fee.feePayer, chain, version);
+
+  let verify;
+  try {
+    verify = await x402FetchJson(
+      `${facilitator}/verify`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        },
+        body: JSON.stringify({
+          x402Version: version,
+          paymentPayload,
+          paymentRequirements
+        })
+      },
+      10000
+    );
+  } catch (err) {
+    return errorResponse(
+      402,
+      "payment_verification_failed",
+      `Facilitator verify failed: ${err?.message || "network error"}`
+    );
+  }
+
+  if (!verify.ok || !verify.json || verify.json.isValid !== true) {
+    const reason =
+      verify.json?.invalidReason ||
+      verify.json?.error ||
+      `Facilitator verify returned HTTP ${verify.status}`;
+    return errorResponse(402, "payment_verification_failed", `Payment verification failed: ${reason}`, {
+      invalidReason: reason
+    });
+  }
+
+  // Fetch the live dataset before settlement so an upstream outage never charges the caller.
+  let snapshot;
+  try {
+    snapshot = await getSnapshot(env);
+  } catch (error) {
+    return errorResponse(
+      502,
+      "upstream_unavailable",
+      "Public Pendle v2 / Morpho Blue APIs are temporarily unavailable. Try again shortly.",
+      { detail: String(error?.message || error) }
+    );
+  }
+
+  let settle;
+  try {
+    settle = await x402FetchJson(
+      `${facilitator}/settle`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        },
+        body: JSON.stringify({
+          x402Version: version,
+          paymentPayload,
+          paymentRequirements
+        })
+      },
+      12000
+    );
+  } catch (err) {
+    return errorResponse(
+      402,
+      "payment_settlement_failed",
+      `Facilitator settle failed: ${err?.message || "network error"}`
+    );
+  }
+
+  const rawTxHash = String(settle.json?.transaction || settle.json?.txHash || "").trim();
+  if (!settle.ok || !settle.json || settle.json.success !== true || !rawTxHash) {
+    const reason =
+      settle.json?.errorReason ||
+      settle.json?.error ||
+      (!rawTxHash
+        ? "missing_settlement_tx_hash"
+        : `Facilitator settle returned HTTP ${settle.status}`);
+    return errorResponse(402, "payment_settlement_failed", `Payment settlement failed: ${reason}`, {
+      settlementFailure: reason
+    });
+  }
+
+  const normalizedTxHash = chain === "base" ? rawTxHash.toLowerCase() : rawTxHash;
+  const replayKey = `${X402_REPLAY_PREFIX}${chain}:${normalizedTxHash}`;
+
+  let seen;
+  try {
+    seen = await kvGet(env, replayKey);
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Replay protection store is temporarily unavailable. Try again shortly."
+    );
+  }
+  if (seen) {
+    return errorResponse(
+      409,
+      "tx_already_used",
+      "This settled transaction has already been redeemed."
+    );
+  }
+
+  const now = nowSec();
+  try {
+    await kvPut(
+      env,
+      replayKey,
+      {
+        at: now,
+        chain,
+        txHash: normalizedTxHash,
+        resource: resourceUrl,
+        amountAtomic: X402_LOOPS_PRICE_ATOMIC,
+        version
+      },
+      { expirationTtl: TX_MAX_AGE_SECONDS }
+    );
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Could not persist replay protection record. Try again shortly."
+    );
+  }
+
+  const sp = reqUrl.searchParams;
+  const chainFilter = String(sp.get("chain") || "all").trim().toLowerCase();
+  const minLiqParam = sp.get("minLiquidityUsd");
+  const minLiquidityUsd =
+    minLiqParam !== null && minLiqParam !== "" && Number.isFinite(Number(minLiqParam))
+      ? Math.max(0, Number(minLiqParam))
+      : DEFAULT_MIN_LIQUIDITY_USD;
+  const minApyParam = sp.get("minApy");
+  const minApy =
+    minApyParam !== null && minApyParam !== "" && Number.isFinite(Number(minApyParam))
+      ? Number(minApyParam)
+      : -999;
+  const minLoop3x = sp.get("minLoop3x");
+  const risk = String(sp.get("risk") || "all").trim().toUpperCase();
+  const directOnly = boolParam(sp.get("directOnly"));
+  const search = String(sp.get("search") || sp.get("q") || "").trim();
+
+  const filtered = filterYields(snapshot.yields, {
+    chain: chainFilter,
+    minLiquidityUsd,
+    minApy,
+    minLoop3x,
+    risk,
+    directOnly,
+    search
+  });
+  const limit = intParam(sp.get("limit"), 100, 1, 100);
+  const slice = filtered.slice(0, limit);
+  const utilPool =
+    chainFilter && chainFilter !== "all"
+      ? snapshot.utilizationRisks.filter((m) => m.chain === chainFilter)
+      : snapshot.utilizationRisks;
+  const utilizationWatch = utilPool.slice(0, 40);
+
+  const receiptNetwork =
+    chain === "base"
+      ? version === 1
+        ? X402_BASE_NETWORK_V1
+        : X402_BASE_NETWORK_V2
+      : version === 1
+        ? X402_SOL_NETWORK_V1
+        : X402_SOL_NETWORK_V2;
+  const payer = settle.json.payer || paymentPayload?.payload?.payer || null;
+  const receipt = {
+    success: true,
+    x402Version: version,
+    network: receiptNetwork,
+    transaction: normalizedTxHash,
+    payer,
+    amount: X402_LOOPS_PRICE_ATOMIC,
+    asset: chain === "base" ? USDC_BASE : USDC_SOL,
+    payTo: chain === "base" ? PAY_BASE : PAY_SOL,
+    settledAt: new Date(now * 1000).toISOString()
+  };
+  const receiptHeader = x402Base64Json(receipt);
+  const responseHeaders = {
+    "PAYMENT-RESPONSE": receiptHeader,
+    "cache-control": "no-store"
+  };
+  if (version === 1 || legacyHeader) {
+    responseHeaders["X-PAYMENT-RESPONSE"] = receiptHeader;
+  }
+
+  if (String(sp.get("format") || "").toLowerCase() === "csv") {
+    return csvResponse(slice, responseHeaders);
+  }
+
+  const response = {
+    ok: true,
+    tier: "pro",
+    access: "x402",
+    paymentMethod: "x402",
+    payment: {
+      version,
+      chain,
+      network: receiptNetwork,
+      transaction: normalizedTxHash,
+      payer,
+      amountAtomic: X402_LOOPS_PRICE_ATOMIC,
+      amountUsdc: X402_LOOPS_PRICE_USDC,
+      asset: receipt.asset,
+      payTo: receipt.payTo
+    },
+    fetchedAt: snapshot.fetchedAt,
+    chainsLive: snapshot.chainsLive,
+    chainHealth: snapshot.chainHealth,
+    stats: snapshot.stats,
+    model: snapshot.model,
+    benchmarks: snapshot.benchmarks,
+    filters: {
+      chain: chainFilter,
+      minLiquidityUsd,
+      ...(minApy > -999 ? { minApy } : {}),
+      ...(minLoop3x !== null && minLoop3x !== "" ? { minLoop3x: Number(minLoop3x) } : {}),
+      ...(risk && risk !== "ALL" ? { risk } : {}),
+      ...(directOnly ? { directOnly: true } : {}),
+      ...(search ? { search } : {})
+    },
+    totalMatched: filtered.length,
+    count: slice.length,
+    yields: slice,
+    utilizationWatchCount: utilPool.length,
+    utilizationWatch
+  };
+
+  return jsonResponse(response, 200, responseHeaders);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2268,7 +3326,7 @@ function csvCell(value) {
   return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
-function csvResponse(yields) {
+function csvResponse(yields, extraHeaders = {}) {
   const headers = [
     "chain",
     "pool",
@@ -2328,7 +3386,8 @@ function csvResponse(yields) {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": 'attachment; filename="loopguard-pt-yields.csv"',
       "cache-control": "no-store",
-      ...CORS
+      ...CORS,
+      ...extraHeaders
     }
   });
 }
@@ -2428,6 +3487,7 @@ async function handleYields(request, env, { pro = false } = {}) {
       message:
         "Pro unlocks up to 100 Pendle PT loop pools, full Morpho utilization matrix, CSV export, and 5-minute Discord/Telegram alerts.",
       plans: PLANS,
+      checkoutEndpoint: "POST /api/checkout",
       activateEndpoint: "POST /api/activate"
     };
   }
@@ -2446,6 +3506,12 @@ const MCP_TOOLS = [
     name: "get_pendle_pt_yields",
     description:
       "FREE: Returns top 12 live Pendle PT fixed-yield & leveraged 3x/5x loop opportunities across Ethereum, Base, and Arbitrum with implied fixed APY, underlying APY, Morpho borrow cost, liquidity, days to maturity, yieldScore, and risk flags.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2479,6 +3545,12 @@ const MCP_TOOLS = [
     name: "get_lending_utilization_risks",
     description:
       "FREE: Returns live Morpho Blue lending markets on Ethereum, Base, and Arbitrum approaching or breaching the utilization kink (>=80% watch, >=88% danger) with live borrow APY, LLTV, supply USD, and available liquidity.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2512,6 +3584,12 @@ const MCP_TOOLS = [
     name: "get_pro_loop_opportunities",
     description:
       "PRO: Returns up to 100 Pendle PT fixed-yield & leveraged 3x/5x loop pools plus up to 40 Morpho utilization stress markets with full filters. Requires a LoopGuard Pro key (Authorization: Bearer loop_... or arguments.apiKey).",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2552,6 +3630,43 @@ function mcpToolResult(payload, isError = false) {
     structuredContent: payload,
     isError
   };
+}
+
+async function mcpHandleInBandX402(id, params, args, request, env, path, handler, queryKeys) {
+  const metaPayment = params?._meta && typeof params._meta === "object" ? params._meta["x402/payment"] : undefined;
+  const hdrSig = request.headers.get("PAYMENT-SIGNATURE");
+  const hdrLegacy = request.headers.get("X-PAYMENT");
+  if (metaPayment === undefined && !hdrSig && !hdrLegacy && args?.payWithX402 !== true) return null;
+  const u = new URL(request.url);
+  u.pathname = path;
+  u.search = "";
+  for (const k of queryKeys) {
+    if (args[k] !== undefined && args[k] !== null && args[k] !== "") u.searchParams.set(k, String(args[k]));
+  }
+  const synthHeaders = new Headers({ Accept: "application/json" });
+  if (metaPayment !== undefined && metaPayment !== null) {
+    if (typeof metaPayment === "string" && metaPayment.trim()) synthHeaders.set("PAYMENT-SIGNATURE", metaPayment.trim());
+    else if (typeof metaPayment === "object" && !Array.isArray(metaPayment)) synthHeaders.set("PAYMENT-SIGNATURE", x402Base64Json(metaPayment));
+    else synthHeaders.set("PAYMENT-SIGNATURE", "invalid");
+  } else if (hdrSig) {
+    synthHeaders.set("PAYMENT-SIGNATURE", hdrSig);
+  } else if (hdrLegacy) {
+    synthHeaders.set("X-PAYMENT", hdrLegacy);
+  }
+  const res = await handler(new Request(u.toString(), { method: "GET", headers: synthHeaders }), env);
+  let data = {};
+  try { data = await res.json(); } catch { data = { ok: false, error: "invalid_x402_response" }; }
+  if (res.status >= 200 && res.status < 300) {
+    const out = mcpToolResult(data, false);
+    const pr = res.headers.get("PAYMENT-RESPONSE") || res.headers.get("X-PAYMENT-RESPONSE");
+    if (pr) {
+      try { out._meta = { "x402/payment-response": x402DecodeJsonBase64(pr) }; } catch { out._meta = { "x402/payment-response": { raw: pr } }; }
+    }
+    return mcpOk(id, out);
+  }
+  const errOut = mcpToolResult(data, true);
+  if (res.status === 402) errOut._meta = { "x402/error": data };
+  return mcpOk(id, errOut);
 }
 
 async function mcpHandle(message, request, env) {
@@ -2660,16 +3775,22 @@ async function mcpHandle(message, request, env) {
     const headerKey = header.match(/^Bearer\s+(loop_[A-Za-z0-9_\-.]+)$/i)?.[1];
     const token = headerKey || String(args.apiKey || "");
     if (!token) {
+      const x402Out = await mcpHandleInBandX402(
+        id, params, args, request, env, X402_LOOPS_PATH, handleX402Loops,
+        ["chain", "minLiquidityUsd", "minNetApy", "limit"]
+      );
+      if (x402Out) return x402Out;
       return mcpErr(
         id,
         -32001,
-        "A LoopGuard Pro key is required. Send Authorization: Bearer loop_... or pass arguments.apiKey."
+        "A LoopGuard Pro key is required (Authorization: Bearer loop_... or arguments.apiKey), OR pay $0.01 USDC per call natively in-band via params._meta['x402/payment'] (call with payWithX402: true for the x402 v2 challenge)."
       );
     }
-    if (!env.SIGNING_SECRET) {
+    const keySecret = getApiKeySecret(env);
+    if (!keySecret) {
       return mcpErr(id, -32603, "Pro auth is not configured on this deployment.");
     }
-    const verified = await verifyKey(token, env.SIGNING_SECRET);
+    const verified = await verifyKey(token, keySecret);
     if (!verified.ok) {
       return mcpErr(
         id,
@@ -2756,7 +3877,8 @@ const OPENAPI = {
     title: "LoopGuard API",
     version: VERSION,
     description:
-      "Pendle v2 PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar across Ethereum, Base, and Arbitrum. Zero KYC, self-serve Base/Solana USDC Pro passes ($9/7d, $25/30d), Discord/Telegram push alerts, and free MCP server."
+      "Pendle v2 PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar across Ethereum, Base, and Arbitrum. Zero KYC, self-serve Base/Solana USDC Pro passes ($9/7d, $25/30d), Discord/Telegram push alerts, and free MCP server.",
+    contact: { name: "LoopGuard", email: "tonicaeleana20071994@outlook.com", url: BASE_URL }
   },
   servers: [{ url: BASE_URL }],
   paths: {
@@ -2794,9 +3916,69 @@ const OPENAPI = {
         ]
       }
     },
+    "/.well-known/x402": {
+      get: {
+        summary: "x402 v2+v1 pay-per-call discovery for GET /api/x402/loops ($0.01 USDC on Base or Solana)"
+      }
+    },
+    "/api/x402/loops": {
+      get: {
+        summary: "x402 pay-per-call full Pro-tier Pendle PT x Morpho loop & liquidation-risk dataset ($0.01 USDC)",
+        description:
+          "Returns HTTP 402 + base64 PAYMENT-REQUIRED when called without PAYMENT-SIGNATURE (or legacy X-PAYMENT). Retry with a PayAI-verified and settled Base (eip155:8453) or Solana USDC payment to receive the full Pro dataset plus a PAYMENT-RESPONSE receipt header.",
+        parameters: [
+          { name: "chain", in: "query", schema: { type: "string", enum: ["all", "ethereum", "base", "arbitrum"] } },
+          { name: "minLiquidityUsd", in: "query", schema: { type: "number", default: 100000 } },
+          { name: "minApy", in: "query", schema: { type: "number" } },
+          { name: "minLoop3x", in: "query", schema: { type: "number" } },
+          { name: "risk", in: "query", schema: { type: "string", enum: ["ALL", "SAFE", "WATCH", "DANGER"] } },
+          { name: "directOnly", in: "query", schema: { type: "boolean" } },
+          { name: "search", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer", maximum: 100 } },
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"] } }
+        ]
+      }
+    },
+    "/api/checkout": {
+      post: {
+        summary: "Create a stateless HMAC-signed checkout token with an exact 6-decimal USDC amount ($9/7d pass7 or $25/30d pro30; 30-min TTL; 0 KV writes)",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["chain"],
+                properties: {
+                  chain: { type: "string", enum: ["base", "solana"] },
+                  plan: { type: "string", enum: ["pass7", "pro30"], default: "pass7" },
+                  payerAddress: { type: "string", description: "Optional Base 0x address or Solana base58 address to bind this checkout" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/activate": {
       post: {
-        summary: "Verify on-chain Base or Solana USDC payment ($9=7d, $25=30d) and mint stateless Pro key"
+        summary: "Verify exact on-chain Base or Solana USDC payment matching a signed checkoutToken and mint a single-use stateless Pro key",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["checkoutToken", "txHash"],
+                properties: {
+                  checkoutToken: { type: "string" },
+                  txHash: { type: "string" },
+                  chain: { type: "string", enum: ["base", "solana"] }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/pro/alerts": {
@@ -2836,7 +4018,10 @@ Pendle PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lendin
 - GET ${BASE_URL}/api/health — Service health, chains, storage mode, alerts config
 - GET ${BASE_URL}/api/yields — Free top-12 PT loops + top-8 Morpho utilization watch markets
 - GET ${BASE_URL}/api/pro/yields — Pro top-100 PT loops + top-40 utilization markets + ?format=csv (Bearer loop_...)
-- POST ${BASE_URL}/api/activate — Self-serve Base/Solana USDC pass activation ($9/7d, $25/30d; zero KYC)
+- GET ${BASE_URL}/.well-known/x402 — x402 v2+v1 discovery for pay-per-call agent access
+- GET ${BASE_URL}/api/x402/loops — x402 pay-per-call full Pro loop & liquidation-risk dataset ($0.01 USDC on Base or Solana)
+- POST ${BASE_URL}/api/checkout — Step 1: Create stateless HMAC-signed checkout intent with exact 6-decimal USDC amount ($9/7d pass7, $25/30d pro30; optional payerAddress; 30-min TTL; 0 KV writes)
+- POST ${BASE_URL}/api/activate — Step 2: Verify exact on-chain Base/Solana USDC transfer matching { checkoutToken, txHash } and mint stateless Pro key (strict single-use replay protection; zero KYC)
 - GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro Discord Webhook & Telegram push alerts (5-min cron, 6h dedup)
 - POST ${BASE_URL}/api/pro/alerts/test — Send live test alert
 - POST ${BASE_URL}/mcp — Free Streamable HTTP MCP 2025-03-26 server
@@ -2849,7 +4034,7 @@ Pendle PT fixed-yield, 3x/5x leveraged DeFi loop Net APR, and Morpho Blue lendin
 ## USDC Payment Addresses (Zero KYC)
 - Base USDC (${USDC_BASE}): ${PAY_BASE}
 - Solana USDC (${USDC_SOL}): ${PAY_SOL}
-- Pricing: $9 USDC = 7-Day Pass | $25 USDC = 30-Day Pro Pass
+- Pricing: $9 USDC (+ micro-USDC checkout suffix) = 7-Day Pass (pass7) | $25 USDC (+ micro-USDC checkout suffix) = 30-Day Pro Pass (pro30)
 `;
 
 const ROBOTS_TXT = `User-agent: *
@@ -2915,6 +4100,9 @@ export async function fetch(request, env = {}, ctx = {}) {
           proYields: "/api/pro/yields",
           proAlerts: "/api/pro/alerts",
           proAlertsTest: "POST /api/pro/alerts/test",
+          x402Discovery: "/.well-known/x402",
+          x402Loops: "/api/x402/loops",
+          checkout: "POST /api/checkout",
           activate: "POST /api/activate",
           mcp: "POST /mcp",
           openapi: "/openapi.json",
@@ -2937,7 +4125,7 @@ export async function fetch(request, env = {}, ctx = {}) {
           chainId: c.chainId,
           label: c.label
         })),
-        signingSecret: Boolean(env.SIGNING_SECRET),
+        signingSecret: Boolean(getCheckoutSecret(env)),
         replayProtection: kvBound,
         alerts: {
           enabled: true,
@@ -2950,6 +4138,9 @@ export async function fetch(request, env = {}, ctx = {}) {
         },
         snapshotTtlSeconds: Number(env.SNAPSHOT_TTL_SECONDS || 45),
         pricing: PLANS,
+        x402Discovery: "/.well-known/x402",
+        x402Endpoints: ["/api/x402/loops"],
+        x402PriceAtomic: X402_LOOPS_PRICE_ATOMIC,
         payment: {
           base: { token: USDC_BASE, payTo: PAY_BASE },
           solana: { mint: USDC_SOL, payTo: PAY_SOL }
@@ -2973,6 +4164,20 @@ export async function fetch(request, env = {}, ctx = {}) {
       return handleYields(request, env, { pro: true });
     }
 
+    if (path === "/.well-known/x402") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for x402 discovery.");
+      }
+      return handleX402Discovery(request, env);
+    }
+
+    if (path === "/api/x402/loops") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET or HEAD for the x402 loops dataset.");
+      }
+      return handleX402Loops(request, env);
+    }
+
     if (path === "/api/pro/alerts") {
       if (request.method === "GET") return handleGetProAlerts(request, env);
       if (request.method === "POST") return handleSaveProAlerts(request, env);
@@ -2987,6 +4192,13 @@ export async function fetch(request, env = {}, ctx = {}) {
       return handleTestProAlerts(request, env);
     }
 
+    if (path === "/api/checkout") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to create a checkout intent.");
+      }
+      return handleCheckout(request, env);
+    }
+
     if (path === "/api/activate") {
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST to activate a pass.");
@@ -2995,6 +4207,9 @@ export async function fetch(request, env = {}, ctx = {}) {
     }
 
     if (path === "/mcp") {
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204, headers: CORS });
+      }
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC.");
       }
@@ -3005,10 +4220,60 @@ export async function fetch(request, env = {}, ctx = {}) {
       return jsonResponse(OPENAPI, 200, { "cache-control": "public, max-age=300" });
     }
     if (path === "/llms.txt") {
-      return textResponse(LLMS_TXT, "text/plain");
+      return textResponse(
+        LLMS_TXT +
+        "\n## Agent Discovery\n- Official MCP Registry: org.dpdns.monis/loopguard\n- npm stdio bridge: npx -y loopguard-mcp\n- A2A 0.3.0 Agent Card: https://yield.monis.dpdns.org/.well-known/agent-card.json\n- Execution Rail (0.25% swap/bridge): https://route.monis.dpdns.org/mcp\n",
+        "text/plain"
+      );
     }
     if (path === "/robots.txt") {
       return textResponse(ROBOTS_TXT, "text/plain");
+    }
+    if (path === "/.well-known/security.txt" || path === "/security.txt") {
+      return textResponse(
+        "Contact: https://github.com/adityawirawan002/loopguard/security\nPreferred-Languages: en\nCanonical: https://yield.monis.dpdns.org/.well-known/security.txt\nPolicy: https://yield.monis.dpdns.org/llms.txt\nExpires: 2027-12-31T23:59:59Z\n",
+        "text/plain"
+      );
+    }
+    if (path === "/.well-known/mcp.json") {
+      return jsonResponse({
+        name: "org.dpdns.monis/loopguard",
+        title: "LoopGuard DeFi Lending & Yield Loop MCP",
+        transport: "streamable-http",
+        protocolVersion: "2025-03-26",
+        endpoint: "https://yield.monis.dpdns.org/mcp",
+        auth: "none",
+        registry: "https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Floopguard/versions/latest",
+        glama: "https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard",
+        executionRail: "https://route.monis.dpdns.org"
+      }, 200, { "cache-control": "public, max-age=300" });
+    }
+    if (path === "/.well-known/402index-verify.txt") {
+      return new Response("1c1df16230c78c3bdacc74583bfda431b6031c2550b4178f60001b9bb18d9733", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" }
+      });
+    }
+    if (path === "/.well-known/glama.json") {
+      return jsonResponse({ $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: ["adityawirawan002"] }, 200, { "cache-control": "public, max-age=3600" });
+    }
+    if (path === "/.well-known/agent-card.json" || path === "/.well-known/agent.json") {
+      return jsonResponse({
+        protocolVersion: "0.3.0",
+        name: "LoopGuard",
+        description: "Pendle v2 fixed-yield PT and Morpho Blue / Aave lending utilization kink and leveraged loop monitor with keyless Streamable HTTP MCP and x402 USDC access.",
+        url: "https://yield.monis.dpdns.org",
+        version: "1.0.1",
+        provider: { organization: "Moni", url: "https://monis.dpdns.org" },
+        documentationUrl: "https://yield.monis.dpdns.org/llms.txt",
+        capabilities: { streaming: false, pushNotifications: false, x402: true, mcp: true },
+        defaultInputModes: ["application/json", "text/plain"],
+        defaultOutputModes: ["application/json"],
+        endpoints: { mcp: "https://yield.monis.dpdns.org/mcp", x402: "https://yield.monis.dpdns.org/.well-known/x402" },
+        skills: [
+          { id: "yield-loops", name: "Pendle PT & Morpho Loop Scanner", description: "Track fixed-yield spread, borrow utilization kinks, and liquidation buffers." }
+        ]
+      }, 200, { "cache-control": "public, max-age=300" });
     }
     if (path === "/e4c9a17b3f5248d0a6e18c4b9d20f73a.txt") {
       return textResponse("e4c9a17b3f5248d0a6e18c4b9d20f73a", "text/plain");
