@@ -621,6 +621,159 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.ok(csv.includes("USD3"));
   });
 
+  it("retries a transient Pendle upstream failure once and returns fresh yields", async () => {
+    const ethUrl = CHAINS.ethereum.pendleUrl;
+    let ethCalls = 0;
+    mock = installMockFetch({
+      extraHandler: async (u) => {
+        if (u === ethUrl) {
+          ethCalls += 1;
+          if (ethCalls === 1) {
+            return new Response("rate limited", { status: 429 });
+          }
+        }
+        return null;
+      }
+    });
+
+    const res = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      { SIGNING_SECRET: TEST_SECRET }
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.stale, false);
+    assert.equal(ethCalls, 2);
+    assert.ok(body.yields.length > 0);
+  });
+
+  it("falls back to KV last-good snapshot with stale metadata when Pendle is down", async () => {
+    const kv = createMockKv();
+    const env = { SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: kv };
+    mock = installMockFetch();
+
+    const fresh = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      env
+    );
+    assert.equal(fresh.status, 200);
+    assert.equal((await fresh.json()).stale, false);
+    assert.equal(kv.store.has("snapshot:yields:v1"), true);
+
+    mock.restore();
+    mock = null;
+    __resetSnapshotCache();
+    mock = installMockFetch({
+      extraHandler: async () => new Response("upstream down", { status: 503 })
+    });
+
+    const stale = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      env
+    );
+    assert.equal(stale.status, 200);
+    const body = await stale.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.stale, true);
+    assert.equal(body.staleSource, "kv");
+    assert.ok(body.staleAgeSeconds >= 0);
+    assert.ok(body.yields.length > 0);
+  });
+
+  it("serves stale in-memory snapshot when Pendle fails after snapshot TTL", async () => {
+    mock = installMockFetch();
+    const env = { SIGNING_SECRET: TEST_SECRET };
+    const realNow = Date.now;
+    let offset = 0;
+    Date.now = () => realNow() + offset;
+    try {
+      const fresh = await worker.fetch(
+        new Request("https://yield.monis.dpdns.org/api/yields"),
+        env
+      );
+      assert.equal(fresh.status, 200);
+
+      offset = 60_000; // past the 45s snapshot TTL
+      mock.restore();
+      mock = installMockFetch({
+        extraHandler: async () => new Response("upstream down", { status: 503 })
+      });
+
+      const stale = await worker.fetch(
+        new Request("https://yield.monis.dpdns.org/api/yields"),
+        env
+      );
+      assert.equal(stale.status, 200);
+      const body = await stale.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.stale, true);
+      assert.equal(body.staleSource, "memory");
+      assert.ok(body.staleAgeSeconds >= 59);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("guards snapshot KV read/write failures on /api/yields", async () => {
+    mock = installMockFetch();
+    const badKv = {
+      async get() {
+        throw new Error("kv get down");
+      },
+      async put() {
+        throw new Error("kv put down");
+      }
+    };
+    const env = { SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: badKv };
+
+    const fresh = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      env
+    );
+    assert.equal(fresh.status, 200);
+    assert.equal((await fresh.json()).ok, true);
+
+    __resetSnapshotCache();
+    mock.restore();
+    mock = installMockFetch({
+      extraHandler: async () => new Response("upstream down", { status: 503 })
+    });
+    const failed = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      env
+    );
+    assert.equal(failed.status, 502);
+    assert.equal((await failed.json()).error, "upstream_unavailable");
+  });
+
+  it("degrades gracefully when some Pendle chains and Morpho fail", async () => {
+    mock = installMockFetch({
+      extraHandler: async (u) => {
+        if (
+          u.includes("/core/v1/8453/markets/active") ||
+          u.includes("/core/v1/42161/markets/active") ||
+          u.includes("blue-api.morpho.org/graphql")
+        ) {
+          return new Response("upstream down", { status: 503 });
+        }
+        return null;
+      }
+    });
+
+    const res = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/api/yields"),
+      { SIGNING_SECRET: TEST_SECRET }
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.stale, false);
+    assert.ok(body.chainsLive.includes("ethereum"));
+    assert.equal(body.chainHealth.find((c) => c.id === "base").live, false);
+    assert.equal(body.stats.morphoMarketsTracked, 0);
+  });
+
   it("enforces stateless 2-step Base & Solana USDC checkout (0 KV writes) and strict 409 no-leak replay protection", async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const buyerBase = "0x1111111111111111111111111111111111111111";

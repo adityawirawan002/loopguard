@@ -169,6 +169,12 @@ const UTILIZATION_WATCH_PCT = 80;
 const UTILIZATION_DANGER_PCT = 88;
 const MATURITY_SOON_DAYS = 14;
 const MAX_SANE_APY_PCT = 500;
+const SNAPSHOT_CACHE_KEY = "snapshot:yields:v1";
+const SNAPSHOT_STALE_MAX_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_KV_TTL_SECONDS = 6 * 60 * 60;
+const SNAPSHOT_KV_WRITE_MIN_MS = 60_000;
+const SNAPSHOT_BUDGET_MS = 22_000;
+const SNAPSHOT_RETRY_DELAY_MS = 250;
 
 const PLANS = [
   {
@@ -499,29 +505,58 @@ async function readJson(request) {
 }
 
 async function fetchJson(url, options = {}) {
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? 8000;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const doFetch = options.fetchImpl || globalThis.fetch;
-  try {
-    const res = await doFetch(url, {
-      method: options.method || "GET",
-      headers: {
-        accept: "application/json",
-        "user-agent": USER_AGENT,
-        ...(options.headers || {})
-      },
-      body: options.body,
-      signal: controller.signal
-    });
-    if (!res.ok) {
-      const err = new Error(`Upstream ${res.status}`);
-      err.status = res.status;
-      throw err;
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const retries = options.retries ?? 0;
+  const retryDelayMs = options.retryDelayMs ?? SNAPSHOT_RETRY_DELAY_MS;
+  const deadline = options.deadline ?? null;
+  for (let attempt = 0; ; attempt += 1) {
+    let attemptTimeout = timeoutMs;
+    if (deadline !== null) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 250) {
+        const err = new Error("Upstream deadline exceeded");
+        err.status = 504;
+        err.transient = true;
+        throw err;
+      }
+      attemptTimeout = Math.min(timeoutMs, remaining);
     }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), attemptTimeout);
+    try {
+      const res = await doFetch(url, {
+        method: options.method || "GET",
+        headers: {
+          accept: "application/json",
+          "user-agent": USER_AGENT,
+          ...(options.headers || {})
+        },
+        body: options.body,
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        const err = new Error(`Upstream ${res.status}`);
+        err.status = res.status;
+        err.transient = res.status === 429 || res.status >= 500;
+        throw err;
+      }
+      return await res.json();
+    } catch (error) {
+      const retryable =
+        error?.transient === true ||
+        error?.name === "AbortError" ||
+        error?.name === "TypeError" ||
+        (error?.status === undefined && !(error instanceof SyntaxError));
+      const budgetLeft = deadline === null ? Infinity : deadline - Date.now();
+      if (attempt >= retries || !retryable || budgetLeft <= 500) throw error;
+      const jitter = Math.floor(Math.random() * Math.max(1, retryDelayMs));
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(retryDelayMs, 100) + jitter)
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -1228,10 +1263,10 @@ export function filterYields(
 /* Live Snapshot Loader + In-Memory Cache                              */
 /* ------------------------------------------------------------------ */
 
-let snapshotCache = { at: 0, promise: null, data: null };
+let snapshotCache = { at: 0, promise: null, data: null, lastKvWriteAt: 0 };
 
 export function __resetSnapshotCache() {
-  snapshotCache = { at: 0, promise: null, data: null };
+  snapshotCache = { at: 0, promise: null, data: null, lastKvWriteAt: 0 };
 }
 
 async function timedFetch(label, fn) {
@@ -1251,18 +1286,43 @@ async function timedFetch(label, fn) {
 
 export async function loadSnapshot(env = {}) {
   const nowMs = Date.now();
+  const deadline = nowMs + SNAPSHOT_BUDGET_MS;
   const fetchedAt = new Date(nowMs).toISOString();
 
   const [ethRes, baseRes, arbRes, morphoRes] = await Promise.all([
-    timedFetch("pendle_ethereum", () => fetchJson(CHAINS.ethereum.pendleUrl, { timeoutMs: 8500 })),
-    timedFetch("pendle_base", () => fetchJson(CHAINS.base.pendleUrl, { timeoutMs: 8500 })),
-    timedFetch("pendle_arbitrum", () => fetchJson(CHAINS.arbitrum.pendleUrl, { timeoutMs: 8500 })),
+    timedFetch("pendle_ethereum", () =>
+      fetchJson(CHAINS.ethereum.pendleUrl, {
+        timeoutMs: 8500,
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
+      })
+    ),
+    timedFetch("pendle_base", () =>
+      fetchJson(CHAINS.base.pendleUrl, {
+        timeoutMs: 8500,
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
+      })
+    ),
+    timedFetch("pendle_arbitrum", () =>
+      fetchJson(CHAINS.arbitrum.pendleUrl, {
+        timeoutMs: 8500,
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
+      })
+    ),
     timedFetch("morpho_blue", () =>
       fetchJson(MORPHO_GRAPHQL_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ query: MORPHO_COMBINED_QUERY }),
-        timeoutMs: 9000
+        timeoutMs: 9000,
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
       })
     )
   ]);
@@ -1378,27 +1438,100 @@ export async function loadSnapshot(env = {}) {
   };
 }
 
-async function getSnapshot(env) {
+function staleSnapshot(data, ageMs, source) {
+  const ageSeconds = Math.max(0, Math.round((Number.isFinite(ageMs) ? ageMs : 0) / 1000));
+  return {
+    ...data,
+    stale: true,
+    staleAgeSeconds: ageSeconds,
+    staleSource: source
+  };
+}
+
+async function readKvSnapshot(env) {
+  if (!isKvBound(env)) return null;
+  try {
+    const raw = await kvGet(env, SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !Array.isArray(parsed.yields) ||
+      !parsed.stats ||
+      typeof parsed.stats !== "object"
+    ) {
+      return null;
+    }
+    const fetchedAtMs = Date.parse(String(parsed.fetchedAt || ""));
+    if (!Number.isFinite(fetchedAtMs)) return null;
+    const ageMs = Date.now() - fetchedAtMs;
+    if (ageMs < 0 || ageMs > SNAPSHOT_STALE_MAX_MS) return null;
+    return { data: parsed, ageMs };
+  } catch {
+    return null;
+  }
+}
+
+async function writeKvSnapshot(env, data) {
+  if (!isKvBound(env)) return;
+  try {
+    await kvPut(env, SNAPSHOT_CACHE_KEY, data, {
+      expirationTtl: SNAPSHOT_KV_TTL_SECONDS
+    });
+  } catch {
+    /* last-good snapshot persistence is best-effort */
+  }
+}
+
+async function getSnapshot(env, { allowStale = true, persist = true } = {}) {
   const ttlMs = Math.max(10, Number(env.SNAPSHOT_TTL_SECONDS || 45)) * 1000;
   const now = Date.now();
   if (snapshotCache.data && now - snapshotCache.at < ttlMs) {
     return snapshotCache.data;
   }
   if (!snapshotCache.promise) {
-    snapshotCache.promise = loadSnapshot(env)
-      .then((data) => {
-        snapshotCache = { at: Date.now(), promise: null, data };
+    snapshotCache.promise = loadSnapshot(env).then(
+      (data) => {
+        snapshotCache = {
+          at: Date.now(),
+          promise: null,
+          data,
+          lastKvWriteAt: snapshotCache.lastKvWriteAt
+        };
         return data;
-      })
-      .catch((error) => {
+      },
+      (error) => {
         snapshotCache.promise = null;
-        if (snapshotCache.data && Date.now() - snapshotCache.at < 600_000) {
-          return snapshotCache.data;
-        }
         throw error;
-      });
+      }
+    );
   }
-  return snapshotCache.promise;
+
+  try {
+    const data = await snapshotCache.promise;
+    if (persist && isKvBound(env)) {
+      const writeNow = Date.now();
+      if (writeNow - snapshotCache.lastKvWriteAt >= SNAPSHOT_KV_WRITE_MIN_MS) {
+        snapshotCache.lastKvWriteAt = writeNow;
+        await writeKvSnapshot(env, data);
+      }
+    }
+    return data;
+  } catch (error) {
+    if (!allowStale) throw error;
+    if (snapshotCache.data) {
+      const ageMs = Date.now() - snapshotCache.at;
+      if (ageMs <= SNAPSHOT_STALE_MAX_MS) {
+        return staleSnapshot(snapshotCache.data, ageMs, "memory");
+      }
+    }
+    const kvSnapshot = await readKvSnapshot(env);
+    if (kvSnapshot) {
+      return staleSnapshot(kvSnapshot.data, kvSnapshot.ageMs, "kv");
+    }
+    throw error;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2443,7 +2576,7 @@ async function handleX402Loops(request, env) {
   // Fetch the live dataset before settlement so an upstream outage never charges the caller.
   let snapshot;
   try {
-    snapshot = await getSnapshot(env);
+    snapshot = await getSnapshot(env, { allowStale: false, persist: false });
   } catch (error) {
     return errorResponse(
       502,
@@ -3455,6 +3588,13 @@ async function handleYields(request, env, { pro = false } = {}) {
   const response = {
     ok: true,
     tier: pro ? auth.payload.t : "free",
+    stale: snapshot.stale === true,
+    ...(snapshot.stale
+      ? {
+          staleAgeSeconds: snapshot.staleAgeSeconds,
+          staleSource: snapshot.staleSource
+        }
+      : {}),
     fetchedAt: snapshot.fetchedAt,
     chainsLive: snapshot.chainsLive,
     chainHealth: snapshot.chainHealth,
