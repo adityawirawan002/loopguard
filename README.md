@@ -8,6 +8,7 @@
 
 [![loopguard MCP server](https://glama.ai/mcp/servers/adityawirawan002/loopguard/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/loopguard)
 [![M8ven Trust](https://m8ven.ai/badge/mcp/adityawirawan002/loopguard)](https://m8ven.ai/mcp/adityawirawan002/loopguard?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/adityawirawan002-loopguard-zzkkgc?v=3819fc64b2f91ef9038c41320d6eabd3)](https://m8ven.ai/mcp/adityawirawan002-loopguard-zzkkgc?s=readme)
 
 **Pendle PT fixed-yield, leveraged DeFi loop Net APR, and Morpho Blue lending utilization risk radar API, free MCP server, dark quant dashboard, and Discord/Telegram push alerts (v1.0.0).**
 
