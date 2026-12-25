@@ -28,6 +28,7 @@ import worker, {
   formatDiscordEmbed,
   formatTelegramHtml,
   scheduled,
+  escHtml,
   __resetSnapshotCache,
   __resetMemoryStore,
   resetX402FeePayerCache
@@ -1835,6 +1836,69 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.equal(manifest.exportsFetch, true);
     assert.equal(manifest.exportsScheduled, true);
     assert.equal(manifest.zeroRuntimeDependencies, true);
+  });
+
+  it("serves programmatic SEO /pendle-morpho-loops, clean CSP, robots.txt, sitemap.xml, and / canonical+JSON-LD", async () => {
+    assert.equal(
+      escHtml(`<script>alert("x" & 'y')</script>`),
+      "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+    );
+
+    // Root page CSP, canonical, inline SVG favicon, and SoftwareApplication JSON-LD
+    const rootRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/"), {});
+    assert.equal(rootRes.status, 200);
+    const rootCsp = rootRes.headers.get("content-security-policy") || "";
+    assert.match(rootCsp, /script-src[^;]*https:\/\/static\.cloudflareinsights\.com/);
+    assert.match(rootCsp, /connect-src[^;]*https:\/\/cloudflareinsights\.com/);
+    const rootHtml = await rootRes.text();
+    assert.ok(rootHtml.includes('<link rel="canonical" href="https://yield.monis.dpdns.org/">'));
+    assert.ok(rootHtml.includes('"@type": "SoftwareApplication"'));
+    assert.ok(rootHtml.includes('href="data:image/svg+xml,'));
+
+    // /favicon.ico returns 200 SVG (zero 404s)
+    const favIcoRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/favicon.ico"), {});
+    assert.equal(favIcoRes.status, 200);
+    assert.match(favIcoRes.headers.get("content-type") || "", /image\/svg\+xml/);
+
+    // /robots.txt
+    const robotsRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/robots.txt"), {});
+    assert.equal(robotsRes.status, 200);
+    const robotsTxt = await robotsRes.text();
+    assert.ok(robotsTxt.includes("User-agent: *"));
+    assert.ok(robotsTxt.includes("Sitemap: https://yield.monis.dpdns.org/sitemap.xml"));
+
+    // /sitemap.xml
+    const sitemapRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/sitemap.xml"), {});
+    assert.equal(sitemapRes.status, 200);
+    assert.match(sitemapRes.headers.get("content-type") || "", /application\/xml/);
+    const sitemapXml = await sitemapRes.text();
+    assert.ok(sitemapXml.includes('<?xml version="1.0" encoding="UTF-8"?>'));
+    assert.ok(sitemapXml.includes("<loc>https://yield.monis.dpdns.org/</loc>"));
+    assert.ok(sitemapXml.includes("<loc>https://yield.monis.dpdns.org/pendle-morpho-loops</loc>"));
+    assert.ok(sitemapXml.includes("<loc>https://yield.monis.dpdns.org/llms.txt</loc>"));
+
+    // /pendle-morpho-loops with mocked live Pendle + Morpho snapshot
+    mock = installMockFetch();
+    const seoRes = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/pendle-morpho-loops"),
+      { SIGNING_SECRET: TEST_SECRET }
+    );
+    assert.equal(seoRes.status, 200);
+    assert.match(seoRes.headers.get("content-type") || "", /text\/html/);
+    const seoCsp = seoRes.headers.get("content-security-policy") || "";
+    assert.match(seoCsp, /script-src[^;]*https:\/\/static\.cloudflareinsights\.com/);
+    assert.match(seoCsp, /connect-src[^;]*https:\/\/cloudflareinsights\.com/);
+    const seoHtml = await seoRes.text();
+    assert.ok(seoHtml.includes("<title>Pendle v2 PT"));
+    assert.ok(seoHtml.includes('<meta name="description"'));
+    assert.ok(seoHtml.includes('<link rel="canonical" href="https://yield.monis.dpdns.org/pendle-morpho-loops">'));
+    assert.ok(seoHtml.includes('property="og:title"'));
+    assert.ok(seoHtml.includes('"@type":"WebApplication"'));
+    assert.ok(seoHtml.includes("Swap/Bridge Collateral via AgentRoute"));
+    assert.ok(seoHtml.includes("https://route.monis.dpdns.org/?src=loopguard-seo"));
+    assert.ok(seoHtml.includes("https://adityawirawan002.github.io/cross-chain-swap-widget/"));
+    assert.ok(seoHtml.includes("npx @moni73/swap-widget"));
+    assert.ok(seoHtml.includes("Morpho Blue Utilization Watch"));
   });
 });
 

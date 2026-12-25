@@ -211,7 +211,7 @@ const HTML_HEADERS = {
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-frame-options": "DENY",
   "content-security-policy":
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 };
 
 /* ------------------------------------------------------------------ */
@@ -4185,9 +4185,8 @@ Sitemap: ${BASE_URL}/sitemap.xml
 const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>${BASE_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>
-  <url><loc>${BASE_URL}/openapi.json</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>${BASE_URL}/pendle-morpho-loops</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>
   <url><loc>${BASE_URL}/llms.txt</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
-  <url><loc>${BASE_URL}/server.json</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
 </urlset>
 `;
 
@@ -4206,6 +4205,296 @@ const SERVER_JSON = {
 };
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#080a0c"/><rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="#2dd4bf" stroke-width="2.5"/><path d="M20 18v28h24v-6H27V18z" fill="#2dd4bf"/><circle cx="44" cy="22" r="5" fill="#f59e0b"/></svg>`;
+
+const INLINE_FAVICON_DATA_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23080a0c'/%3E%3Crect x='4' y='4' width='56' height='56' rx='11' fill='none' stroke='%232dd4bf' stroke-width='2.5'/%3E%3Cpath d='M20 18v28h24v-6H27V18z' fill='%232dd4bf'/%3E%3Ccircle cx='44' cy='22' r='5' fill='%23f59e0b'/%3E%3C/svg%3E";
+
+export function escHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeJsonLd(obj) {
+  return JSON.stringify(obj).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
+function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const canonicalUrl = `${cleanBase}/pendle-morpho-loops`;
+  const allYields = Array.isArray(snapshot?.yields) ? snapshot.yields : [];
+  const liquidYields = filterYields(allYields, { minLiquidityUsd: 50_000 });
+  const topLoops = (liquidYields.length ? liquidYields : allYields).slice(0, 20);
+  const utilWatch = Array.isArray(snapshot?.utilizationRisks) ? snapshot.utilizationRisks.slice(0, 12) : [];
+  const stats = snapshot?.stats || {};
+  const updatedIso = snapshot?.generatedAt ? String(snapshot.generatedAt) : new Date().toISOString();
+
+  const ldJson = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: "LoopGuard — Pendle v2 PT × Morpho Blue Leveraged Loop Scanner",
+    url: canonicalUrl,
+    applicationCategory: "FinanceApplication",
+    operatingSystem: "Web",
+    description:
+      "Live Pendle v2 PT fixed-yield vs Morpho Blue borrow cost scanner computing 1x, 3x, and 5x leveraged loop Net APR and monitoring lending utilization kinks across Ethereum, Base, and Arbitrum.",
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: "USD"
+    },
+    softwareVersion: VERSION
+  });
+
+  const loopRowsHtml = topLoops.length
+    ? topLoops
+        .map((y) => {
+          const chainSlug = String(y?.chain || "ethereum").toLowerCase();
+          const routeHref = `https://route.monis.dpdns.org/?src=loopguard-seo&chain=${encodeURIComponent(chainSlug)}&tokenIn=USDC`;
+          const riskLevel = String(y?.riskLevel || "WATCH");
+          const riskClass =
+            riskLevel === "SAFE" ? "b-teal" : riskLevel === "DANGER" ? "b-rose" : "b-amber";
+          const sourceLabel = y?.borrowSource === "morpho_pt_direct" ? "Direct Morpho PT" : "Chain Benchmark";
+          const spread1x = Number(y?.loopSpread1x ?? 0);
+          const net3x = Number(y?.loop3xNetApr ?? 0);
+          const net5x = Number(y?.loop5xNetApr ?? 0);
+          const ptApy = Number(y?.impliedApy ?? 0);
+          const borrowApy = Number(y?.borrowApy ?? 0);
+          const days = Number(y?.daysToMaturity ?? 0);
+          return `<tr>
+            <td>
+              <div class="mkt-title">${escHtml(y?.name || "Pendle PT")}</div>
+              <div class="mkt-meta">
+                <span>${escHtml(y?.chainLabel || chainSlug)}</span>
+                <span>${escHtml(days)}d to maturity</span>
+                <span class="badge ${riskClass}">${escHtml(riskLevel)} (${escHtml(y?.yieldScore ?? 0)})</span>
+              </div>
+            </td>
+            <td class="mono num teal">${escHtml(ptApy.toFixed(2))}%</td>
+            <td class="mono num">
+              <div>${escHtml(borrowApy.toFixed(2))}%</div>
+              <div class="sub">${escHtml(sourceLabel)}</div>
+            </td>
+            <td class="mono num ${spread1x >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(spread1x))}</td>
+            <td class="mono num ${net3x >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(net3x))}</td>
+            <td class="mono num ${net5x >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(net5x))}</td>
+            <td class="mono num">${escHtml(formatUsd(y?.liquidityUsd || 0))}</td>
+            <td>
+              <a class="cta-sm" href="${escHtml(routeHref)}" target="_blank" rel="noopener">&#9889; Swap/Bridge Collateral via AgentRoute</a>
+            </td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="8" class="empty">Live Pendle v2 and Morpho Blue feeds are refreshing. Open the <a href="/">LoopGuard Live Desk</a> or query <code>GET /api/yields</code>.</td></tr>`;
+
+  const utilRowsHtml = utilWatch.length
+    ? utilWatch
+        .map((m) => {
+          const chainSlug = String(m?.chain || "ethereum").toLowerCase();
+          const routeHref = `https://route.monis.dpdns.org/?src=loopguard-seo&chain=${encodeURIComponent(chainSlug)}&tokenIn=USDC`;
+          const riskLevel = String(m?.riskLevel || "WATCH");
+          const riskClass = riskLevel === "DANGER" ? "b-rose" : riskLevel === "SAFE" ? "b-teal" : "b-amber";
+          return `<tr>
+            <td>
+              <div class="mkt-title">${escHtml(m?.pair || "Morpho Market")}</div>
+              <div class="mkt-meta">
+                <span>${escHtml(m?.chainLabel || chainSlug)}</span>
+                <span class="badge ${riskClass}">${escHtml(riskLevel)}</span>
+              </div>
+            </td>
+            <td class="mono num ${Number(m?.utilizationPct || 0) >= 88 ? "rose" : "amber"}">${escHtml(Number(m?.utilizationPct || 0).toFixed(1))}%</td>
+            <td class="mono num">${escHtml(Number(m?.borrowApy || 0).toFixed(2))}%</td>
+            <td class="mono num">${escHtml(formatUsd(m?.supplyUsd || 0))}</td>
+            <td class="mono num">${escHtml(formatUsd(m?.liquidityUsd || 0))}</td>
+            <td>
+              <a class="cta-sm" href="${escHtml(routeHref)}" target="_blank" rel="noopener">&#9889; Swap/Bridge Collateral via AgentRoute</a>
+              ${m?.morphoUrl ? `<div class="sub"><a href="${escHtml(m.morphoUrl)}" target="_blank" rel="noopener">View on Morpho</a></div>` : ""}
+            </td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="6" class="empty">No Morpho Blue markets currently exceed the utilization watch threshold, or snapshot is refreshing.</td></tr>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pendle v2 PT &times; Morpho Blue Leveraged Loops — 1x/3x/5x Net APR &amp; Utilization Watch | LoopGuard</title>
+  <meta name="description" content="Live Pendle v2 PT fixed-yield vs Morpho Blue borrow APY scanner showing 1x, 3x, and 5x leveraged loop Net APR and lending utilization kink alerts across Ethereum, Base, and Arbitrum.">
+  <meta name="theme-color" content="#080a0c">
+  <link rel="canonical" href="${escHtml(canonicalUrl)}">
+  <meta property="og:title" content="Pendle v2 PT × Morpho Blue Leveraged Loops — Live 1x/3x/5x APR | LoopGuard">
+  <meta property="og:description" content="Track live Pendle PT implied APY, Morpho Blue borrow costs, 1x/3x/5x leveraged loop Net APR, and >=88% utilization kink danger zones.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${escHtml(canonicalUrl)}">
+  <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
+  <script type="application/ld+json">${ldJson}</script>
+  <style>
+    :root{--bg:#080a0c;--panel:#0e1217;--panel2:#141a22;--line:#222c38;--text:#eeece4;--muted:#8d99a8;--teal:#2dd4bf;--amber:#f59e0b;--rose:#fb7185;--sky:#38bdf8;--mono:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;--sans:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:radial-gradient(960px 460px at 8% -10%,rgba(45,212,191,.10),transparent 60%),var(--bg);color:var(--text);font-family:var(--sans);line-height:1.5}
+    a{color:var(--teal);text-decoration:none}
+    a:hover{text-decoration:underline}
+    .wrap{max-width:1200px;margin:0 auto;padding:24px 18px 48px}
+    header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+    .brand{font-weight:700;font-size:18px;letter-spacing:-.01em;color:var(--text)}
+    .brand span{color:var(--teal)}
+    nav{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
+    nav a{color:var(--muted)}
+    nav a:hover{color:var(--text)}
+    .hero{margin:24px 0 20px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+    h1{margin:0 0 10px;font-size:28px;line-height:1.2;letter-spacing:-.02em}
+    .lead{margin:0 0 16px;color:var(--muted);max-width:880px;font-size:15px}
+    .cta-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+    .btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:8px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
+    .btn.primary{background:var(--teal);color:#080a0c;border-color:var(--teal)}
+    .btn:hover{text-decoration:none;filter:brightness(1.06)}
+    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:12px;margin:18px 0 22px}
+    .kpi{padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+    .kpi-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+    .kpi-val{font-family:var(--mono);font-size:22px;font-weight:700;margin-top:4px}
+    .teal{color:var(--teal)}.amber{color:var(--amber)}.rose{color:var(--rose)}.sky{color:var(--sky)}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:22px}
+    .card-hd{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
+    .card-hd h2{margin:0;font-size:16px}
+    .tbl-wrap{overflow-x:auto}
+    table{width:100%;border-collapse:collapse;font-size:13px}
+    th,td{padding:11px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+    th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);background:var(--panel2)}
+    .num{text-align:right;white-space:nowrap}
+    .mono{font-family:var(--mono)}
+    .mkt-title{font-weight:600;color:var(--text);margin-bottom:4px}
+    .mkt-meta{display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--muted)}
+    .sub{font-size:11px;color:var(--muted);margin-top:3px}
+    .badge{display:inline-block;padding:1px 6px;border-radius:999px;font-family:var(--mono);font-size:10px;font-weight:700}
+    .b-teal{background:rgba(45,212,191,.15);color:var(--teal)}
+    .b-amber{background:rgba(245,158,11,.15);color:var(--amber)}
+    .b-rose{background:rgba(251,113,133,.15);color:var(--rose)}
+    .cta-sm{display:inline-block;padding:6px 10px;border-radius:7px;background:rgba(45,212,191,.14);border:1px solid rgba(45,212,191,.4);color:var(--teal);font-size:12px;font-weight:600;white-space:nowrap}
+    .cta-sm:hover{background:var(--teal);color:#080a0c;text-decoration:none}
+    .empty{text-align:center;padding:24px;color:var(--muted)}
+    .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:22px}
+    .box{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+    .box h2{margin:0 0 8px;font-size:16px}
+    .box p,.box li{color:var(--muted);font-size:13px}
+    pre{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--teal);overflow-x:auto}
+    footer{padding-top:16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="/">Loop<span>Guard</span> &middot; Pendle PT &times; Morpho Blue</a>
+      <nav>
+        <a href="/">Live Interactive Desk</a>
+        <a href="https://route.monis.dpdns.org/?src=loopguard-seo" target="_blank" rel="noopener">AgentRoute Bridge/Swap</a>
+        <a href="https://adityawirawan002.github.io/cross-chain-swap-widget/" target="_blank" rel="noopener">Swap Widget Docs</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/openapi.json">OpenAPI</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>Pendle v2 PT &times; Morpho Blue Leveraged Loop APR &amp; Utilization Watch</h1>
+      <p class="lead">Server-rendered fixed-yield carry table comparing live Pendle v2 Principal Token (PT) implied APY against Morpho Blue borrow rates across Ethereum, Base, and Arbitrum, with 1&times;/3&times;/5&times; leveraged Net APR and &ge;88% utilization kink alerts.</p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://route.monis.dpdns.org/?src=loopguard-seo" target="_blank" rel="noopener">&#9889; Swap/Bridge Collateral via AgentRoute</a>
+        <a class="btn" href="/">Open Full Interactive Radar &rarr;</a>
+        <a class="btn" href="https://adityawirawan002.github.io/cross-chain-swap-widget/" target="_blank" rel="noopener">Cross-Chain Swap Widget</a>
+      </div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><div class="kpi-lbl">Pendle PT Markets</div><div class="kpi-val">${escHtml(stats.pendleMarketsTotal ?? allYields.length)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Direct Morpho PT Matches</div><div class="kpi-val sky">${escHtml(stats.directMorphoPtMatches ?? 0)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Top 3&times; Loop Net APR</div><div class="kpi-val teal">${escHtml(Number(stats.topLoop3xApr || 0).toFixed(2))}%</div></div>
+      <div class="kpi"><div class="kpi-lbl">Utilization Danger (&ge;88%)</div><div class="kpi-val rose">${escHtml(stats.utilizationDangerCount ?? 0)}</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-hd">
+        <h2>Live Pendle v2 PT &times; Morpho Blue 1&times; / 3&times; / 5&times; Leveraged Loop APR</h2>
+        <span class="sub mono">Snapshot UTC: ${escHtml(updatedIso)}</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pendle PT Pool</th>
+              <th class="num">PT Fixed APY</th>
+              <th class="num">Morpho Borrow</th>
+              <th class="num">1&times; Spread</th>
+              <th class="num">3&times; Net APR</th>
+              <th class="num">5&times; Net APR</th>
+              <th class="num">Liquidity</th>
+              <th>Collateral Routing</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${loopRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-hd">
+        <h2>Morpho Blue Utilization Watch (&ge;75% Watch / &ge;88% Kink Danger)</h2>
+        <span class="sub">High utilization triggers steep Morpho AdaptiveCurveIRM borrow spikes and loop inversion risk</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Morpho Blue Market</th>
+              <th class="num">Utilization</th>
+              <th class="num">Borrow APY</th>
+              <th class="num">Total Supply</th>
+              <th class="num">Available Liq</th>
+              <th>Bridge / Rebalance</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${utilRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid2">
+      <div class="box">
+        <h2>Embed or Launch Cross-Chain Collateral Routing</h2>
+        <p>Move USDC, ETH, or stablecoin collateral across Ethereum, Base, Arbitrum, and 59 chains in one click, or drop the widget into your DeFi app:</p>
+        <pre>npx @moni73/swap-widget</pre>
+        <p><a href="https://adityawirawan002.github.io/cross-chain-swap-widget/" target="_blank" rel="noopener">Open Cross-Chain Swap Widget docs &rarr;</a> &middot; <a href="https://route.monis.dpdns.org/?src=loopguard-seo" target="_blank" rel="noopener">Launch AgentRoute &rarr;</a></p>
+      </div>
+      <div class="box">
+        <h2>Leveraged PT Loop Formula &amp; Kink Risk Notes</h2>
+        <ul>
+          <li><strong>Net Carry Model:</strong> <code>Net APR(L) = L &times; PT Fixed APY &minus; (L &minus; 1) &times; Borrow APY</code> across 1&times;, 3&times;, and 5&times; leverage.</li>
+          <li><strong>Utilization Kink:</strong> when Morpho Blue utilization approaches 88&ndash;90%, borrow APY accelerates sharply and can invert loop carry.</li>
+          <li><strong>Read-Only Analytics:</strong> excludes gas, swap price impact, and liquidation penalties; verify LLTV and maturity dates before opening positions.</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      <div>LoopGuard v${escHtml(VERSION)} &middot; Read-only Pendle v2 &amp; Morpho Blue analytics, not financial advice.</div>
+      <div>
+        <a href="/">Dashboard</a> &middot;
+        <a href="/llms.txt">llms.txt</a> &middot;
+        <a href="/sitemap.xml">sitemap.xml</a> &middot;
+        <a href="/robots.txt">robots.txt</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>`;
+}
 
 /* ------------------------------------------------------------------ */
 /* Worker Fetch Router                                                 */
@@ -4227,6 +4516,24 @@ export async function fetch(request, env = {}, ctx = {}) {
         return errorResponse(405, "method_not_allowed", "Use GET for the dashboard.");
       }
       return new Response(PAGE_HTML, { status: 200, headers: HTML_HEADERS });
+    }
+
+    if (path === "/pendle-morpho-loops") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for this page.");
+      }
+      let snapshot = null;
+      try {
+        snapshot = await getSnapshot(env, { allowStale: true, persist: false });
+      } catch {
+        snapshot = null;
+      }
+      const baseUrl = (env?.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      const html = renderPendleMorphoSeoPage(snapshot, baseUrl);
+      return new Response(request.method === "HEAD" ? null : html, {
+        status: 200,
+        headers: HTML_HEADERS
+      });
     }
 
     if (path === "/api" || path === "/api/") {
@@ -4424,7 +4731,7 @@ export async function fetch(request, env = {}, ctx = {}) {
     if (path === "/server.json") {
       return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });
     }
-    if (path === "/favicon.svg") {
+    if (path === "/favicon.svg" || path === "/favicon.ico") {
       return new Response(FAVICON_SVG, {
         status: 200,
         headers: {
