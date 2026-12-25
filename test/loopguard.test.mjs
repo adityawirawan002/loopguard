@@ -549,6 +549,9 @@ describe("LoopGuard HTTP routes, billing, alerts, cron, and MCP", () => {
     assert.ok(html.includes("Sharp"));
     assert.ok(html.includes("CrossArb"));
     assert.ok(html.includes("AgentRoute"));
+    assert.ok(html.includes("https://route.monis.dpdns.org"));
+    assert.ok(html.includes("https://swap.monis.dpdns.org"));
+    assert.ok(html.includes("npx @moni73/swap-widget"));
     assert.ok(html.includes("MoniTools"));
 
     const health = await (

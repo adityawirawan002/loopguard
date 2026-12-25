@@ -262,6 +262,27 @@
     }
     .detail-v{font-family:var(--mono);font-size:12px;color:var(--text);word-break:break-all}
     .flag-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .exec-strip{
+      display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+      padding:12px 14px;margin:0 0 18px;border-radius:12px;
+      border:1px solid var(--line);background:rgba(21,28,37,.82);
+    }
+    .exec-strip-label{
+      font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;
+      color:var(--teal);
+    }
+    .exec-strip-links{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .exec-cli{
+      font-family:var(--mono);font-size:11px;color:var(--muted);
+      background:var(--bg);border:1px solid var(--line);border-radius:7px;
+      padding:5px 8px;cursor:pointer;
+    }
+    .exec-cli:hover{border-color:var(--teal);color:var(--text)}
+    .row-exec-link{
+      display:inline-block;margin-top:4px;font-family:var(--mono);font-size:10px;
+      color:var(--teal);text-decoration:none;border-bottom:1px dotted rgba(45,212,191,.45);
+    }
+    .row-exec-link:hover{color:var(--text);border-bottom-color:var(--teal)}
 
     /* Sidebar panels */
     .side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -412,6 +433,15 @@
         <a class="btn primary" href="#yields">Scan PT Loops</a>
         <button class="btn amber" type="button" data-action="open-pro">Activate Pro ($9/7d · $25/30d USDC)</button>
         <a class="btn ghost" href="#mcp">Connect Free MCP</a>
+      </div>
+    </section>
+
+    <section class="exec-strip" aria-label="Non-custodial collateral execution rails">
+      <div class="exec-strip-label">Non-Custodial Collateral Execution · 59 Chains</div>
+      <div class="exec-strip-links">
+        <a class="btn ghost sm" href="https://route.monis.dpdns.org/?mode=bridge&amp;fromChain=base&amp;toChain=arbitrum&amp;tokenIn=USDC&amp;amount=500&amp;src=loopguard_top" target="_blank" rel="noopener">Bridge &amp; Swap Collateral (EVM/Solana · 20–40 bps) &rarr;</a>
+        <a class="btn ghost sm" href="https://swap.monis.dpdns.org/?src=loopguard_top" target="_blank" rel="noopener">Solana Rug-Shield Swap (40 bps) &rarr;</a>
+        <button class="exec-cli" type="button" data-action="copy" data-copy="npx @moni73/swap-widget" title="Copy AgentRoute Swap Widget CLI">npx @moni73/swap-widget</button>
       </div>
     </section>
 
@@ -628,17 +658,20 @@
           <div class="card-head">
             <div>
               <div class="card-title">1-Click Collateral Swap &amp; Bridge</div>
-              <div class="card-sub">AgentRoute · 0.25% non-custodial</div>
+              <div class="card-sub">AgentRoute (59 Chains) &amp; Solana Rug-Shield</div>
             </div>
           </div>
           <div class="card-body">
             <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted);line-height:1.55">
-              Acquire or rebalance lending collateral across Base, Arbitrum &amp; Solana directly via AgentRoute — zero signup, unsigned wallet tx.
+              Bridge or swap Pendle/Morpho collateral across 59 EVM &amp; Solana chains (20–40 bps) or execute rug-shielded Solana swaps (40 bps) — zero signup, unsigned wallet tx.
             </p>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
               <a class="btn ghost sm" href="https://route.monis.dpdns.org/?chain=base&amp;tokenIn=USDC&amp;tokenOut=WETH&amp;amount=500&amp;src=loopguard" target="_blank" rel="noopener">Swap Base USDC &rarr; WETH &rarr;</a>
-              <a class="btn ghost sm" href="https://route.monis.dpdns.org/?chain=solana&amp;tokenIn=USDC&amp;tokenOut=SOL&amp;amount=500&amp;src=loopguard" target="_blank" rel="noopener">Swap USDC &rarr; SOL &rarr;</a>
               <a class="btn ghost sm" href="https://route.monis.dpdns.org/?mode=bridge&amp;fromChain=base&amp;toChain=arbitrum&amp;tokenIn=USDC&amp;amount=500&amp;src=loopguard" target="_blank" rel="noopener">Bridge Base &rarr; Arb USDC &rarr;</a>
+              <a class="btn ghost sm" href="https://swap.monis.dpdns.org/?src=loopguard" target="_blank" rel="noopener">Solana Rug-Shield Swap &rarr;</a>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+              <button class="exec-cli" type="button" data-action="copy" data-copy="npx @moni73/swap-widget">npx @moni73/swap-widget</button>
             </div>
           </div>
         </div>
@@ -654,7 +687,8 @@
           <a href="https://funding.monis.dpdns.org" rel="noopener">FundingRadar</a>
           <a href="https://sharp.monis.dpdns.org" rel="noopener">Sharp</a>
           <a href="https://arb.monis.dpdns.org" rel="noopener">CrossArb</a>
-          <a href="https://route.monis.dpdns.org" rel="noopener">AgentRoute</a>
+          <a href="https://route.monis.dpdns.org" target="_blank" rel="noopener">AgentRoute (59 Chains)</a>
+          <a href="https://swap.monis.dpdns.org" target="_blank" rel="noopener">Solana Rug-Shield Swap</a>
           <a href="https://tools.monis.dpdns.org" rel="noopener">MoniTools</a>
         </div>
         <div class="foot-links">
@@ -885,7 +919,10 @@
               <td class="num mono"><strong class="${loopColor}">${fmtPct(y.loop3xNetApr, true)}</strong><span class="sub-num">5×: ${fmtPct(y.loop5xNetApr, true)}</span></td>
               <td class="num mono">${fmtUsd(y.liquidityUsd)}</td>
               <td class="num mono">${Number(y.daysToMaturity).toFixed(0)}d</td>
-              <td class="num"><span class="tag ${esc(y.riskLevel)}">${esc(y.riskLevel)}</span></td>
+              <td class="num">
+                <span class="tag ${esc(y.riskLevel)}">${esc(y.riskLevel)}</span>
+                <div><a class="row-exec-link" href="https://route.monis.dpdns.org/?chain=${encodeURIComponent(y.chain || "ethereum")}&amp;tokenIn=USDC&amp;tokenOut=WETH&amp;amount=500&amp;src=loopguard_row" target="_blank" rel="noopener">Swap / Bridge &nearr;</a></div>
+              </td>
             </tr>
           `);
           if (open) {
@@ -913,6 +950,9 @@
                       <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
                         <a class="btn ghost sm" href="${esc(y.pendleUrl)}" target="_blank" rel="noopener">Pendle Pool</a>
                         ${y.morphoMarketId ? `<a class="btn ghost sm" href="https://app.morpho.org/${esc(y.chain)}/market/${esc(y.morphoMarketId)}" target="_blank" rel="noopener">Morpho Market</a>` : ""}
+                        <a class="btn ghost sm" href="https://route.monis.dpdns.org/?chain=${encodeURIComponent(y.chain || "ethereum")}&amp;tokenIn=USDC&amp;tokenOut=WETH&amp;amount=500&amp;src=loopguard_detail" target="_blank" rel="noopener">Swap Collateral (AgentRoute) &rarr;</a>
+                        <a class="btn ghost sm" href="https://route.monis.dpdns.org/?mode=bridge&amp;fromChain=base&amp;toChain=${encodeURIComponent(y.chain || "arbitrum")}&amp;tokenIn=USDC&amp;amount=500&amp;src=loopguard_detail" target="_blank" rel="noopener">Bridge Collateral &rarr;</a>
+                        <a class="btn ghost sm" href="https://swap.monis.dpdns.org/?src=loopguard_detail" target="_blank" rel="noopener">Solana Swap &rarr;</a>
                       </div>
                     </div>
                   </div>
@@ -946,6 +986,10 @@
                 <div class="util-meta">
                   <span><span class="tag ${chainBadgeClass(m.chain)}">${chainShort(m.chain)}</span> Borrow <strong>${fmtPct(m.borrowApy)}</strong></span>
                   <span>Sup ${fmtUsd(m.supplyUsd)} · Liq ${fmtUsd(m.liquidityUsd)}</span>
+                </div>
+                <div style="margin-top:6px;display:flex;gap:10px;align-items:center">
+                  <a class="row-exec-link" href="https://route.monis.dpdns.org/?chain=${encodeURIComponent(m.chain || "ethereum")}&amp;tokenIn=USDC&amp;tokenOut=WETH&amp;amount=500&amp;src=loopguard_morpho" target="_blank" rel="noopener">Rebalance Collateral (AgentRoute) &nearr;</a>
+                  <a class="row-exec-link" href="https://swap.monis.dpdns.org/?src=loopguard_morpho" target="_blank" rel="noopener">Solana Swap &nearr;</a>
                 </div>
               </div>
             `;
@@ -1656,6 +1700,7 @@
           else if (act === "copy-key") copyText($("#key-output").textContent || "");
           return;
         }
+        if (ev.target.closest("a[href]")) return;
         const row = ev.target.closest("tr.row-main");
         if (row && row.dataset.id) {
           state.expanded = state.expanded === row.dataset.id ? null : row.dataset.id;
