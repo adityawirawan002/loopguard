@@ -1,9 +1,14 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.adityawirawan002/loopguard",
-  "description": "Pendle PT fixed-yield, leveraged loop APR, and DeFi utilization risk radar API & MCP.",
-  "version": "1.0.0",
+  "title": "LoopGuard — Pendle v2 PT × Morpho Blue Loops & Utilization Risk MCP",
+  "description": "Pendle v2 PT x Morpho Blue leveraged loop APR & DeFi utilization risk radar API & free MCP server.",
+  "version": "1.1.0",
   "websiteUrl": "https://yield.monis.dpdns.org",
+  "repository": {
+    "url": "https://github.com/adityawirawan002/loopguard",
+    "source": "github"
+  },
   "remotes": [
     {
       "type": "streamable-http",

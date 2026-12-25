@@ -1,6 +1,6 @@
 {
   "name": "loopguard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "LoopGuard — Pendle PT fixed-yield, leveraged DeFi loop APR, and Morpho lending utilization risk radar API, free MCP server, dark quant dashboard, and Discord/Telegram push alerts. Zero runtime dependencies.",
