@@ -2040,4 +2040,107 @@ describe("LoopGuard LIVE read-only smoke test (Pendle v2 + Morpho Blue)", () => 
     assert.ok(!badHtml.includes("<img src=x onerror=alert(1)>"), "Raw XSS tag leaked into 404 HTML");
     assert.ok(badHtml.includes("&lt;img src=x onerror=alert(1)&gt;"));
   });
+
+  it("serves GET/HEAD /og/default.svg & /og/strategies/<slug>.svg with strict CSP, XSS escaping, and full OG/Twitter meta wiring", async () => {
+    const env = { PUBLIC_BASE_URL: "https://yield.monis.dpdns.org" };
+
+    const defRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/og/default.svg"), env);
+    assert.equal(defRes.status, 200);
+    assert.equal(defRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal(defRes.headers.get("cache-control"), "public, max-age=300");
+    assert.equal(defRes.headers.get("content-security-policy"), "default-src 'none'");
+    const defSvg = await defRes.text();
+    assert.ok(defSvg.includes('width="1200" height="630" viewBox="0 0 1200 630"'));
+    assert.ok(defSvg.includes("LoopGuard"));
+
+    const defHead = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/og/default.svg", { method: "HEAD" }),
+      env
+    );
+    assert.equal(defHead.status, 200);
+    assert.equal(defHead.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal(defHead.headers.get("content-security-policy"), "default-src 'none'");
+    assert.equal((await defHead.text()).length, 0);
+
+    const defPost = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/og/default.svg", { method: "POST" }),
+      env
+    );
+    assert.equal(defPost.status, 405);
+
+    const slugs = [
+      "usde-pendle-morpho",
+      "susde-morpho-ethereum",
+      "wsteth-aave-base",
+      "cbeth-morpho-base",
+      "weeth-aave-arbitrum",
+      "cbbtc-aave-base",
+      "usdc-morpho-base",
+      "jitosol-kamino-solana",
+      "msol-marginfi-solana",
+      "sol-drift-loop"
+    ];
+    assert.equal(slugs.length, 10);
+    for (const slug of slugs) {
+      const res = await worker.fetch(new Request(`https://yield.monis.dpdns.org/og/strategies/${slug}.svg`), env);
+      assert.equal(res.status, 200, `${slug} OG status`);
+      assert.equal(res.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+      assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+      assert.equal(res.headers.get("content-security-policy"), "default-src 'none'");
+      const svg = await res.text();
+      assert.ok(svg.includes('width="1200" height="630" viewBox="0 0 1200 630"'));
+      assert.ok(svg.includes(`yield.monis.dpdns.org/strategies/${slug}`));
+    }
+
+    const stratHead = await worker.fetch(
+      new Request("https://yield.monis.dpdns.org/og/strategies/usde-pendle-morpho.svg", { method: "HEAD" }),
+      env
+    );
+    assert.equal(stratHead.status, 200);
+    assert.equal(stratHead.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal((await stratHead.text()).length, 0);
+
+    // Strict XSS escaping on arbitrary slug
+    const xss = encodeURIComponent(`<img src=x onerror=alert(1)>`);
+    const xssRes = await worker.fetch(new Request(`https://yield.monis.dpdns.org/og/strategies/${xss}.svg`), env);
+    assert.equal(xssRes.status, 200);
+    assert.equal(xssRes.headers.get("content-security-policy"), "default-src 'none'");
+    const xssSvg = await xssRes.text();
+    assert.ok(!xssSvg.includes("<img src=x"), "Raw XSS tag leaked into strategy OG SVG");
+    assert.ok(xssSvg.includes("&lt;img src=x onerror=alert(1)&gt;"));
+
+    // Meta tag wiring on /, /pendle-morpho-loops, and all 10 /strategies/<slug>
+    const mock = installMockFetch();
+    try {
+      const homeHtml = await (await worker.fetch(new Request("https://yield.monis.dpdns.org/"), env)).text();
+      assert.ok(homeHtml.includes('<meta property="og:image" content="https://yield.monis.dpdns.org/og/default.svg">'));
+      assert.ok(homeHtml.includes('<meta property="og:image:width" content="1200">'));
+      assert.ok(homeHtml.includes('<meta property="og:image:height" content="630">'));
+      assert.ok(homeHtml.includes('<meta name="twitter:card" content="summary_large_image">'));
+      assert.ok(homeHtml.includes('<meta name="twitter:image" content="https://yield.monis.dpdns.org/og/default.svg">'));
+
+      const hubHtml = await (
+        await worker.fetch(new Request("https://yield.monis.dpdns.org/pendle-morpho-loops"), env)
+      ).text();
+      assert.ok(hubHtml.includes('<meta property="og:image" content="https://yield.monis.dpdns.org/og/default.svg">'));
+      assert.ok(hubHtml.includes('<meta property="og:image:width" content="1200">'));
+      assert.ok(hubHtml.includes('<meta property="og:image:height" content="630">'));
+      assert.ok(hubHtml.includes('<meta name="twitter:card" content="summary_large_image">'));
+      assert.ok(hubHtml.includes('<meta name="twitter:image" content="https://yield.monis.dpdns.org/og/default.svg">'));
+
+      for (const slug of slugs) {
+        const pageHtml = await (
+          await worker.fetch(new Request(`https://yield.monis.dpdns.org/strategies/${slug}`), env)
+        ).text();
+        const expectedImg = `https://yield.monis.dpdns.org/og/strategies/${slug}.svg`;
+        assert.ok(pageHtml.includes(`<meta property="og:image" content="${expectedImg}">`), `${slug} missing og:image`);
+        assert.ok(pageHtml.includes('<meta property="og:image:width" content="1200">'), `${slug} missing og:image:width`);
+        assert.ok(pageHtml.includes('<meta property="og:image:height" content="630">'), `${slug} missing og:image:height`);
+        assert.ok(pageHtml.includes('<meta name="twitter:card" content="summary_large_image">'), `${slug} missing twitter:card`);
+        assert.ok(pageHtml.includes(`<meta name="twitter:image" content="${expectedImg}">`), `${slug} missing twitter:image`);
+      }
+    } finally {
+      mock.restore();
+    }
+  });
 });

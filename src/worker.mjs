@@ -214,6 +214,15 @@ const HTML_HEADERS = {
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 };
 
+const OG_SVG_HEADERS = {
+  "content-type": "image/svg+xml; charset=utf-8",
+  "cache-control": "public, max-age=300",
+  "content-security-policy": "default-src 'none'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "cross-origin-opener-policy": "same-origin"
+};
+
 /* ------------------------------------------------------------------ */
 /* Small utilities                                                     */
 /* ------------------------------------------------------------------ */
@@ -4564,6 +4573,7 @@ function matchLiveLoopsForStrategy(snapshot, strategy) {
 function renderLoopStrategyPage(strategy, snapshot, baseUrl = BASE_URL) {
   const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
   const canonicalUrl = `${cleanBase}/strategies/${strategy.slug}`;
+  const ogImageUrl = `${cleanBase}/og/strategies/${encodeURIComponent(strategy.slug)}.svg`;
   const { rows, matchedCount, usedFallback } = matchLiveLoopsForStrategy(snapshot, strategy);
   const liveAnchor = !usedFallback && rows.length ? rows[0] : null;
   const riskMath = computeStrategyRiskMath(strategy, liveAnchor);
@@ -4675,6 +4685,13 @@ function renderLoopStrategyPage(strategy, snapshot, baseUrl = BASE_URL) {
   <meta property="og:description" content="${escHtml(strategy.description)}">
   <meta property="og:type" content="website">
   <meta property="og:url" content="${escHtml(canonicalUrl)}">
+  <meta property="og:image" content="${escHtml(ogImageUrl)}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escHtml(strategy.headline)} | LoopGuard">
+  <meta name="twitter:description" content="${escHtml(strategy.description)}">
+  <meta name="twitter:image" content="${escHtml(ogImageUrl)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <script type="application/ld+json">${webPageLd}</script>
   <script type="application/ld+json">${faqLd}</script>
@@ -4936,6 +4953,13 @@ function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
   <meta property="og:description" content="Track live Pendle PT implied APY, Morpho Blue borrow costs, 1x/3x/5x leveraged loop Net APR, and >=88% utilization kink danger zones.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="${escHtml(canonicalUrl)}">
+  <meta property="og:image" content="${escHtml(`${cleanBase}/og/default.svg`)}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Pendle v2 PT × Morpho Blue Leveraged Loops — Live 1x/3x/5x APR | LoopGuard">
+  <meta name="twitter:description" content="Track live Pendle PT implied APY, Morpho Blue borrow costs, 1x/3x/5x leveraged loop Net APR, and >=88% utilization kink danger zones.">
+  <meta name="twitter:image" content="${escHtml(`${cleanBase}/og/default.svg`)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <script type="application/ld+json">${ldJson}</script>
   <style>${SEO_COMMON_CSS}</style>
@@ -5058,6 +5082,212 @@ function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Dynamic 1200x630 Pure-SSR OpenGraph SVG Cards                       */
+/* ------------------------------------------------------------------ */
+
+function sanitizeOgText(raw, maxLen = 40) {
+  return String(raw || "")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function renderOgDefaultSvg() {
+  const title1 = escHtml("Pendle PT Fixed-Yield");
+  const title2Prefix = escHtml("& DeFi ");
+  const title2Accent = escHtml("Loop Risk Radar");
+  const subhead = escHtml("Live 1x / 3x / 5x Leveraged Net APR · Morpho Blue Utilization Kink Alerts");
+  const badge = escHtml("PENDLE PT × MORPHO BLUE");
+  const domain = escHtml("yield.monis.dpdns.org");
+  const footRight = escHtml("ETHEREUM · BASE · ARBITRUM · FREE MCP");
+  const m1Title = escHtml("LEVERAGED LOOP MATH");
+  const m1Val = escHtml("1x / 3x / 5x");
+  const m1Sub = escHtml("Net APR = L×PT − (L−1)×Borrow");
+  const m2Title = escHtml("UTILIZATION WATCH");
+  const m2Val = escHtml(">=88% Kink");
+  const m2Sub = escHtml("Morpho Blue borrow spike alerts");
+  const m3Title = escHtml("STRATEGY PLAYBOOKS");
+  const m3Val = escHtml("10 Guides");
+  const m3Sub = escHtml("USDe · sUSDe · wstETH · cbETH · JLP");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="LoopGuard Pendle PT Fixed-Yield and DeFi Loop Risk Radar">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080a0c"/>
+      <stop offset="58%" stop-color="#0d1218"/>
+      <stop offset="100%" stop-color="#0d1819"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="85%" cy="16%" r="54%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="12%" cy="88%" r="44%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#222c38" stroke-width="1" opacity="0.55"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <rect width="1200" height="630" fill="url(#glow2)"/>
+  <rect x="36" y="36" width="1128" height="558" rx="22" fill="#0e1217" fill-opacity="0.92" stroke="#222c38" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(76, 72)">
+    <rect width="54" height="54" rx="14" fill="#080a0c" stroke="#2dd4bf" stroke-width="2.2"/>
+    <path d="M17 15v24h20v-5.5H23V15z" fill="#2dd4bf"/>
+    <circle cx="37" cy="19" r="4.5" fill="#f59e0b"/>
+    <text x="72" y="25" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="26" font-weight="800" letter-spacing="-0.02em">LoopGuard</text>
+    <text x="72" y="47" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" letter-spacing="0.12em">FIXED-YIELD &amp; LOOP RISK RADAR</text>
+  </g>
+  <g transform="translate(822, 80)">
+    <rect width="302" height="38" rx="19" fill="#0e1b1c" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+    <circle cx="22" cy="19" r="5" fill="#2dd4bf"/>
+    <text x="38" y="24" fill="#2dd4bf" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="700" letter-spacing="0.08em">${badge}</text>
+  </g>
+
+  <!-- Hero -->
+  <text x="76" y="226" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="58" font-weight="800" letter-spacing="-0.03em">${title1}</text>
+  <text x="76" y="296" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="58" font-weight="800" letter-spacing="-0.03em">${title2Prefix}<tspan fill="#2dd4bf">${title2Accent}</tspan></text>
+  <text x="76" y="348" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="22" font-weight="500">${subhead}</text>
+
+  <!-- Metric Cards -->
+  <g transform="translate(76, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">${m1Title}</text>
+    <text x="22" y="70" fill="#2dd4bf" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="30" font-weight="800">${m1Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${m1Sub}</text>
+  </g>
+  <g transform="translate(432, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">${m2Title}</text>
+    <text x="22" y="70" fill="#f59e0b" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="30" font-weight="800">${m2Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${m2Sub}</text>
+  </g>
+  <g transform="translate(788, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">${m3Title}</text>
+    <text x="22" y="70" fill="#38bdf8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="30" font-weight="800">${m3Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${m3Sub}</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="76" y1="538" x2="1124" y2="538" stroke="#222c38" stroke-width="1"/>
+  <text x="76" y="568" fill="#2dd4bf" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="16" font-weight="700">${domain}</text>
+  <text x="1124" y="568" text-anchor="end" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" letter-spacing="0.06em">${footRight}</text>
+</svg>`;
+}
+
+export function renderOgStrategySvg(rawSlug) {
+  const cleaned = sanitizeOgText(rawSlug, 40);
+  const slugKey = cleaned.toLowerCase();
+  const strategy = LOOP_STRATEGY_MAP[slugKey] || null;
+
+  const stratName = strategy ? strategy.name : (cleaned || "Custom Loop Strategy");
+  const displaySlug = strategy ? strategy.slug : (slugKey || "strategy");
+  const chainBadge = strategy
+    ? `${strategy.chainLabel.toUpperCase()} · ${strategy.protocol.toUpperCase()}`
+    : "PENDLE PT × MORPHO STRATEGY";
+  const accent = strategy?.isSolana ? "#38bdf8" : strategy?.chain === "base" ? "#38bdf8" : "#2dd4bf";
+
+  const lev = strategy ? Number(strategy.defaultLeverage || 3) : 3;
+  const sup = strategy ? Number(strategy.typicalSupplyApy || 10) : 10;
+  const bor = strategy ? Number(strategy.typicalBorrowApy || 5) : 5;
+  const netApr = (lev * sup - (lev - 1) * bor).toFixed(1);
+
+  const heroTitle1 = escHtml(stratName.slice(0, 34));
+  const heroTitle2Prefix = escHtml("Leveraged Loop ");
+  const heroTitle2Accent = escHtml("Risk & Net APR");
+  const subhead = escHtml(
+    (strategy
+      ? `${strategy.collateral} collateral vs ${strategy.borrowAsset} borrow · ${strategy.maxLtvPct}% LLTV`
+      : "Live Pendle PT fixed yield, Morpho Blue borrow utilization & liquidation buffer math"
+    ).slice(0, 86)
+  );
+  const badge = escHtml(chainBadge.slice(0, 34));
+  const safeName = escHtml(stratName);
+  const routePath = escHtml(`yield.monis.dpdns.org/strategies/${displaySlug}`);
+  const footRight = escHtml("LIQUIDATION BUFFER · FREE MCP");
+  const card1Val = escHtml(strategy ? `${lev}x · ${netApr}%` : "1x / 3x / 5x");
+  const card1Sub = escHtml(strategy ? `Ref ${sup.toFixed(1)}% supply vs ${bor.toFixed(1)}% borrow` : "Leveraged Net APR calculator");
+  const card2Val = escHtml(strategy ? `${strategy.maxLtvPct}% LLTV` : "LLTV Buffer");
+  const card2Sub = escHtml(strategy ? `Safe target LTV: ${strategy.safeLtvPct}%` : "Collateral health & depeg margin");
+  const card3Val = escHtml(strategy ? strategy.chainLabel : "Multi-Chain");
+  const card3Sub = escHtml(strategy ? strategy.protocol : "Ethereum · Base · Arbitrum");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${safeName} Leveraged Loop Strategy — LoopGuard">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080a0c"/>
+      <stop offset="58%" stop-color="#0d1218"/>
+      <stop offset="100%" stop-color="#0d1819"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="84%" cy="18%" r="52%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#222c38" stroke-width="1" opacity="0.55"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <rect x="36" y="36" width="1128" height="558" rx="22" fill="#0e1217" fill-opacity="0.92" stroke="#222c38" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(76, 72)">
+    <rect width="54" height="54" rx="14" fill="#080a0c" stroke="#2dd4bf" stroke-width="2.2"/>
+    <path d="M17 15v24h20v-5.5H23V15z" fill="#2dd4bf"/>
+    <circle cx="37" cy="19" r="4.5" fill="#f59e0b"/>
+    <text x="72" y="25" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="26" font-weight="800" letter-spacing="-0.02em">LoopGuard</text>
+    <text x="72" y="47" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" letter-spacing="0.12em">LEVERAGED LOOP STRATEGY SHEET</text>
+  </g>
+  <g transform="translate(724, 80)">
+    <rect width="400" height="38" rx="19" fill="#141a22" stroke="${accent}" stroke-opacity="0.6" stroke-width="1.5"/>
+    <circle cx="22" cy="19" r="5" fill="${accent}"/>
+    <text x="38" y="24" fill="${accent}" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" font-weight="700" letter-spacing="0.06em">${badge}</text>
+  </g>
+
+  <!-- Hero -->
+  <text x="76" y="226" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="52" font-weight="800" letter-spacing="-0.03em">${heroTitle1}</text>
+  <text x="76" y="294" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="52" font-weight="800" letter-spacing="-0.03em">${heroTitle2Prefix}<tspan fill="${accent}">${heroTitle2Accent}</tspan></text>
+  <text x="76" y="348" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="21" font-weight="500">${subhead}</text>
+
+  <!-- Metric Cards -->
+  <g transform="translate(76, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">MODELED LOOP APR</text>
+    <text x="22" y="70" fill="${accent}" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="28" font-weight="800">${card1Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${card1Sub}</text>
+  </g>
+  <g transform="translate(432, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">RISK PARAMETERS</text>
+    <text x="22" y="70" fill="#f59e0b" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="28" font-weight="800">${card2Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${card2Sub}</text>
+  </g>
+  <g transform="translate(788, 390)">
+    <rect width="336" height="118" rx="14" fill="#141a22" stroke="#222c38" stroke-width="1.5"/>
+    <text x="22" y="32" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" letter-spacing="0.1em">VENUE &amp; CHAIN</text>
+    <text x="22" y="70" fill="#eeece4" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="28" font-weight="800">${card3Val}</text>
+    <text x="22" y="98" fill="#8d99a8" font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif" font-size="14">${card3Sub}</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="76" y1="538" x2="1124" y2="538" stroke="#222c38" stroke-width="1"/>
+  <text x="76" y="568" fill="#2dd4bf" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="16" font-weight="700">${routePath}</text>
+  <text x="1124" y="568" text-anchor="end" fill="#8d99a8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" letter-spacing="0.06em">${footRight}</text>
+</svg>`;
+}
+
+/* ------------------------------------------------------------------ */
 /* Worker Fetch Router                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -5127,6 +5357,33 @@ export async function fetch(request, env = {}, ctx = {}) {
       return new Response(request.method === "HEAD" ? null : html, {
         status: 200,
         headers: HTML_HEADERS
+      });
+    }
+
+    if (path === "/og/default.svg") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for OpenGraph cards.");
+      }
+      return new Response(request.method === "HEAD" ? null : renderOgDefaultSvg(), {
+        status: 200,
+        headers: OG_SVG_HEADERS
+      });
+    }
+
+    const ogStrategyMatch = path.match(/^\/og\/strategies\/([^/]+)\.svg$/);
+    if (ogStrategyMatch) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for OpenGraph cards.");
+      }
+      let rawSlug = ogStrategyMatch[1];
+      try {
+        rawSlug = decodeURIComponent(ogStrategyMatch[1]);
+      } catch {
+        rawSlug = ogStrategyMatch[1];
+      }
+      return new Response(request.method === "HEAD" ? null : renderOgStrategySvg(rawSlug), {
+        status: 200,
+        headers: OG_SVG_HEADERS
       });
     }
 
