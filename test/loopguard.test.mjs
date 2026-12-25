@@ -1963,4 +1963,81 @@ describe("LoopGuard LIVE read-only smoke test (Pendle v2 + Morpho Blue)", () => 
     assert.equal(headRes.headers.get("content-type"), "text/plain; charset=utf-8");
     assert.equal((await headRes.text()).length, 0);
   });
+
+  it("Programmatic SEO /strategies/<slug> 10 strategies, sitemap (>=13 URLs), 404 noindex & XSS escaping", async () => {
+    const expectedSlugs = [
+      "usde-pendle-morpho",
+      "susde-morpho-ethereum",
+      "wsteth-aave-base",
+      "cbeth-morpho-base",
+      "weeth-aave-arbitrum",
+      "cbbtc-aave-base",
+      "usdc-morpho-base",
+      "jitosol-kamino-solana",
+      "msol-marginfi-solana",
+      "sol-drift-loop"
+    ];
+    const solanaSlugs = new Set(["jitosol-kamino-solana", "msol-marginfi-solana", "sol-drift-loop"]);
+
+    const smRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/sitemap.xml"), {});
+    assert.equal(smRes.status, 200);
+    const smXml = await smRes.text();
+    const locs = [...smXml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    assert.ok(locs.length >= 13, `Expected >=13 sitemap URLs, got ${locs.length}`);
+    for (const slug of expectedSlugs) {
+      assert.ok(
+        locs.includes(`https://yield.monis.dpdns.org/strategies/${slug}`),
+        `Missing /strategies/${slug} in sitemap.xml`
+      );
+    }
+
+    const mock = installMockFetch();
+    try {
+      for (const slug of expectedSlugs) {
+        const res = await worker.fetch(
+          new Request(`https://yield.monis.dpdns.org/strategies/${slug}`),
+          { SIGNING_SECRET: TEST_SECRET }
+        );
+        assert.equal(res.status, 200, `Expected 200 for /strategies/${slug}`);
+        assert.match(res.headers.get("content-type") || "", /text\/html/);
+        const csp = res.headers.get("content-security-policy") || "";
+        assert.match(csp, /script-src[^;]*https:\/\/static\.cloudflareinsights\.com/);
+        const html = await res.text();
+        assert.ok(html.includes(`<link rel="canonical" href="https://yield.monis.dpdns.org/strategies/${slug}">`));
+        assert.ok(html.includes('"@type":"WebPage"'), `${slug} missing WebPage JSON-LD`);
+        assert.ok(html.includes('"@type":"FAQPage"'), `${slug} missing FAQPage JSON-LD`);
+        assert.ok(html.includes('href="data:image/svg+xml,'), `${slug} missing inline SVG favicon`);
+        assert.ok(html.includes("Liquidation Buffer"), `${slug} missing liquidation buffer breakdown`);
+        assert.ok(html.includes("Breakeven Borrow"), `${slug} missing breakeven borrow formula`);
+        const expectedBridge = solanaSlugs.has(slug)
+          ? "https://route.monis.dpdns.org/bridge/base-to-solana"
+          : "https://route.monis.dpdns.org/bridge/ethereum-to-base";
+        assert.ok(html.includes(expectedBridge), `${slug} missing expected AgentRoute bridge URL ${expectedBridge}`);
+        assert.ok(html.includes("https://swap.monis.dpdns.org/"), `${slug} missing MoniSwap CTA`);
+        assert.ok(html.includes("https://funding.monis.dpdns.org/"), `${slug} missing Funding Carry CTA`);
+        assert.ok(html.includes('href="/pendle-morpho-loops"'), `${slug} missing hub link`);
+        for (const other of expectedSlugs) {
+          assert.ok(html.includes(`href="/strategies/${other}"`), `${slug} missing cross-link to /strategies/${other}`);
+        }
+      }
+
+      const headRes = await worker.fetch(
+        new Request("https://yield.monis.dpdns.org/strategies/usde-pendle-morpho", { method: "HEAD" }),
+        { SIGNING_SECRET: TEST_SECRET }
+      );
+      assert.equal(headRes.status, 200);
+      assert.equal((await headRes.text()).length, 0);
+    } finally {
+      mock.restore();
+    }
+
+    const xssSlug = encodeURIComponent(`<img src=x onerror=alert(1)>`);
+    const badRes = await worker.fetch(new Request(`https://yield.monis.dpdns.org/strategies/${xssSlug}`), {});
+    assert.equal(badRes.status, 404);
+    assert.match(badRes.headers.get("content-type") || "", /text\/html/);
+    const badHtml = await badRes.text();
+    assert.ok(badHtml.includes('<meta name="robots" content="noindex, nofollow">'));
+    assert.ok(!badHtml.includes("<img src=x onerror=alert(1)>"), "Raw XSS tag leaked into 404 HTML");
+    assert.ok(badHtml.includes("&lt;img src=x onerror=alert(1)&gt;"));
+  });
 });

@@ -4182,10 +4182,218 @@ Allow: /
 Sitemap: ${BASE_URL}/sitemap.xml
 `;
 
+export const LOOP_STRATEGIES = [
+  {
+    slug: "usde-pendle-morpho",
+    name: "PT-USDe × Morpho Blue Loop",
+    headline: "USDe Pendle PT × Morpho Blue Leveraged Yield Loop Calculator & Risk",
+    description:
+      "Analyze fixed-rate Ethena PT-USDe collateral looped against USDC/USDe on Morpho Blue Ethereum with exact liquidation buffer math, breakeven borrow rate, and utilization kink alerts.",
+    collateral: "PT-USDe (Pendle v2)",
+    borrowAsset: "USDC / USDe",
+    protocol: "Pendle v2 × Morpho Blue",
+    chain: "ethereum",
+    chainLabel: "Ethereum",
+    isSolana: false,
+    maxLtvPct: 91.5,
+    safeLtvPct: 78.0,
+    defaultLeverage: 4,
+    typicalSupplyApy: 12.4,
+    typicalBorrowApy: 6.2,
+    matchRegex: /\b(usde|pt-usde|ethena)\b/i,
+    riskNote: "Fixed PT yield converges to 1.00 USDe at maturity, neutralizing duration loss if held to expiry, but Morpho AdaptiveCurveIRM borrow spikes above 90% utilization can invert carry."
+  },
+  {
+    slug: "susde-morpho-ethereum",
+    name: "sUSDe × Morpho Blue Ethereum Loop",
+    headline: "sUSDe Morpho Blue Ethereum Yield Looping Risk & Breakeven Math",
+    description:
+      "Track Ethena sUSDe and PT-sUSDe leveraged looping on Morpho Blue Ethereum with real-time borrow utilization kinks, LLTV liquidation buffers, and net APR sensitivity.",
+    collateral: "sUSDe / PT-sUSDe",
+    borrowAsset: "USDC / USDS / DAI",
+    protocol: "Morpho Blue",
+    chain: "ethereum",
+    chainLabel: "Ethereum",
+    isSolana: false,
+    maxLtvPct: 91.5,
+    safeLtvPct: 77.0,
+    defaultLeverage: 4,
+    typicalSupplyApy: 11.8,
+    typicalBorrowApy: 6.1,
+    matchRegex: /\b(susde|pt-susde)\b/i,
+    riskNote: "Floating sUSDe yield depends on perp funding rates; when BTC/ETH funding compresses while stablecoin borrow demand spikes, 5x loops can rapidly turn negative."
+  },
+  {
+    slug: "wsteth-aave-base",
+    name: "wstETH × Aave v3 Base E-Mode Loop",
+    headline: "wstETH Aave v3 Base ETH E-Mode Looping Strategy & Liquidation Buffer",
+    description:
+      "Model Lido wstETH collateral looped against WETH in Aave v3 Base ETH-correlated E-Mode with 93% LLTV liquidation buffers, gas-cheap rebalancing, and breakeven borrow math.",
+    collateral: "wstETH (Lido)",
+    borrowAsset: "WETH",
+    protocol: "Aave v3 (ETH E-Mode)",
+    chain: "base",
+    chainLabel: "Base",
+    isSolana: false,
+    maxLtvPct: 93.0,
+    safeLtvPct: 82.0,
+    defaultLeverage: 5,
+    typicalSupplyApy: 3.35,
+    typicalBorrowApy: 2.15,
+    matchRegex: /\b(wsteth|steth|eth)\b/i,
+    riskNote: "Correlated wstETH/WETH borrowing removes USD price risk; primary liquidation hazard is secondary-market wstETH depeg or sustained WETH borrow utilization above 90%."
+  },
+  {
+    slug: "cbeth-morpho-base",
+    name: "cbETH × Morpho Blue Base Loop",
+    headline: "cbETH Morpho Blue Base Yield Loop APR & Utilization Watch",
+    description:
+      "Evaluate Coinbase cbETH collateral looped against WETH on Morpho Blue Base with 94.5% LLTV math, breakeven borrow rate formula, and Base collateral bridging.",
+    collateral: "cbETH (Coinbase)",
+    borrowAsset: "WETH",
+    protocol: "Morpho Blue",
+    chain: "base",
+    chainLabel: "Base",
+    isSolana: false,
+    maxLtvPct: 94.5,
+    safeLtvPct: 83.0,
+    defaultLeverage: 5,
+    typicalSupplyApy: 3.15,
+    typicalBorrowApy: 2.05,
+    matchRegex: /\b(cbeth|eth)\b/i,
+    riskNote: "High 94.5% LLTV enables aggressive leverage on Base with sub-cent unwind fees, so monitor Morpho Blue WETH pool utilization closely to avoid steep IRM jumps."
+  },
+  {
+    slug: "weeth-aave-arbitrum",
+    name: "weETH × Aave v3 Arbitrum Loop",
+    headline: "weETH Aave v3 Arbitrum Liquid Restaking Loop Risk & Net APR",
+    description:
+      "Calculate ether.fi weETH and PT-weETH looped against WETH on Aave v3 Arbitrum with E-Mode LTV limits, liquidation buffer math, and restaking carry breakeven.",
+    collateral: "weETH / PT-weETH",
+    borrowAsset: "WETH",
+    protocol: "Aave v3 (ETH E-Mode)",
+    chain: "arbitrum",
+    chainLabel: "Arbitrum",
+    isSolana: false,
+    maxLtvPct: 93.0,
+    safeLtvPct: 80.0,
+    defaultLeverage: 4.5,
+    typicalSupplyApy: 4.10,
+    typicalBorrowApy: 2.20,
+    matchRegex: /\b(weeth|eeth|etherfi|eth)\b/i,
+    riskNote: "Liquid restaking tokens add slashing and EigenLayer withdrawal-queue duration risk on top of standard ETH-correlated E-Mode liquidation thresholds."
+  },
+  {
+    slug: "cbbtc-aave-base",
+    name: "cbBTC × Aave v3 Base Loop",
+    headline: "cbBTC Aave v3 Base Collateral Loop Risk, Max LTV & Buffer Math",
+    description:
+      "Inspect Coinbase cbBTC collateral borrowed against USDC on Aave v3 Base with 78% liquidation threshold math, drawdown buffer calculations, and cross-chain collateral routing.",
+    collateral: "cbBTC (Coinbase BTC)",
+    borrowAsset: "USDC",
+    protocol: "Aave v3",
+    chain: "base",
+    chainLabel: "Base",
+    isSolana: false,
+    maxLtvPct: 78.0,
+    safeLtvPct: 60.0,
+    defaultLeverage: 2.5,
+    typicalSupplyApy: 5.50,
+    typicalBorrowApy: 4.80,
+    matchRegex: /\b(cbbtc|wbtc|lbtc|btc)\b/i,
+    riskNote: "Unlike correlated LST loops, borrowing USDC against cbBTC carries full BTC spot downside exposure; maintain conservative LTV (<=60%) to survive 20%+ BTC drawdowns."
+  },
+  {
+    slug: "usdc-morpho-base",
+    name: "USDC PT × Morpho Blue Base Loop",
+    headline: "USDC Morpho Blue Base Stablecoin Loop APR & Utilization Risk",
+    description:
+      "Track Base stablecoin Pendle PT and Morpho Blue USDC vault looping strategies with exact 1x/3x/5x net APR, breakeven borrow rate, and 88% utilization kink warnings.",
+    collateral: "PT-USDC / Morpho USDC",
+    borrowAsset: "USDC",
+    protocol: "Pendle v2 × Morpho Blue",
+    chain: "base",
+    chainLabel: "Base",
+    isSolana: false,
+    maxLtvPct: 94.5,
+    safeLtvPct: 82.0,
+    defaultLeverage: 5,
+    typicalSupplyApy: 9.20,
+    typicalBorrowApy: 5.80,
+    matchRegex: /\b(usdc|usr|usds|stable)\b/i,
+    riskNote: "Same-asset USD loops minimize oracle price divergence, making Morpho utilization rate spikes and Pendle PT maturity rolls the dominant risk variables."
+  },
+  {
+    slug: "jitosol-kamino-solana",
+    name: "JitoSOL × Kamino Multiply Solana Loop",
+    headline: "JitoSOL Kamino Multiply Solana Looping Strategy, LTV & Risk Math",
+    description:
+      "Break down JitoSOL staking + MEV yield looped against SOL on Kamino Lend Solana with 90% max LTV liquidation buffer math, breakeven SOL borrow rate, and Solana routing.",
+    collateral: "JitoSOL (Jito MEV LST)",
+    borrowAsset: "SOL",
+    protocol: "Kamino Lend (Multiply)",
+    chain: "solana",
+    chainLabel: "Solana",
+    isSolana: true,
+    maxLtvPct: 90.0,
+    safeLtvPct: 78.0,
+    defaultLeverage: 4.5,
+    typicalSupplyApy: 7.80,
+    typicalBorrowApy: 5.20,
+    matchRegex: /\b(jitosol|sol)\b/i,
+    riskNote: "JitoSOL/SOL Multiply loops capture MEV staking carry without USD exposure, but Solana SOL borrow utilization surges during memecoin volatility can invert net APR quickly."
+  },
+  {
+    slug: "msol-marginfi-solana",
+    name: "mSOL × marginfi Solana Loop",
+    headline: "mSOL marginfi Solana Yield Loop Calculator, Max LTV & Buffer",
+    description:
+      "Analyze Marinade mSOL collateral looped against SOL on marginfi Solana with 85% max LTV safety buffers, breakeven borrow APY formula, and instant Solana swap routing.",
+    collateral: "mSOL (Marinade)",
+    borrowAsset: "SOL",
+    protocol: "marginfi",
+    chain: "solana",
+    chainLabel: "Solana",
+    isSolana: true,
+    maxLtvPct: 85.0,
+    safeLtvPct: 72.0,
+    defaultLeverage: 3.5,
+    typicalSupplyApy: 7.45,
+    typicalBorrowApy: 5.40,
+    matchRegex: /\b(msol|marinade|sol)\b/i,
+    riskNote: "Keep marginfi health factor above 1.15x to absorb temporary mSOL/SOL DEX liquidity gaps and sudden SOL borrow-rate spikes during high on-chain congestion."
+  },
+  {
+    slug: "sol-drift-loop",
+    name: "SOL × Drift Protocol Yield Loop",
+    headline: "SOL Drift Protocol Leveraged Yield Loop & Funding Carry Comparison",
+    description:
+      "Evaluate SOL and JitoSOL cross-margin looping on Drift Protocol Solana with 80% liquidation threshold math, breakeven borrow rates, and perp funding carry alternatives.",
+    collateral: "SOL / JitoSOL",
+    borrowAsset: "USDC / SOL",
+    protocol: "Drift Protocol",
+    chain: "solana",
+    chainLabel: "Solana",
+    isSolana: true,
+    maxLtvPct: 80.0,
+    safeLtvPct: 65.0,
+    defaultLeverage: 3,
+    typicalSupplyApy: 8.60,
+    typicalBorrowApy: 5.60,
+    matchRegex: /\b(sol|drift)\b/i,
+    riskNote: "Drift cross-margin accounts share collateral across spot borrows and perp positions; compare spot loop carry against delta-neutral perp funding before adding leverage."
+  }
+];
+
+export const LOOP_STRATEGY_MAP = Object.fromEntries(
+  LOOP_STRATEGIES.map((s) => [s.slug, s])
+);
+
 const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>${BASE_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>
   <url><loc>${BASE_URL}/pendle-morpho-loops</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>
+${LOOP_STRATEGIES.map((s) => `  <url><loc>${BASE_URL}/strategies/${s.slug}</loc><changefreq>hourly</changefreq><priority>0.85</priority></url>`).join("\n")}
   <url><loc>${BASE_URL}/llms.txt</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 </urlset>
 `;
@@ -4220,6 +4428,403 @@ export function escHtml(value) {
 
 function safeJsonLd(obj) {
   return JSON.stringify(obj).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
+const SEO_COMMON_CSS = `:root{--bg:#080a0c;--panel:#0e1217;--panel2:#141a22;--line:#222c38;--text:#eeece4;--muted:#8d99a8;--teal:#2dd4bf;--amber:#f59e0b;--rose:#fb7185;--sky:#38bdf8;--mono:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;--sans:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(960px 460px at 8% -10%,rgba(45,212,191,.10),transparent 60%),var(--bg);color:var(--text);font-family:var(--sans);line-height:1.5}
+a{color:var(--teal);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1200px;margin:0 auto;padding:24px 18px 48px}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.brand{font-weight:700;font-size:18px;letter-spacing:-.01em;color:var(--text)}
+.brand span{color:var(--teal)}
+nav{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
+nav a{color:var(--muted)}
+nav a:hover{color:var(--text)}
+.hero{margin:24px 0 20px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+h1{margin:0 0 10px;font-size:28px;line-height:1.2;letter-spacing:-.02em}
+.lead{margin:0 0 16px;color:var(--muted);max-width:880px;font-size:15px}
+.cta-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:8px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
+.btn.primary{background:var(--teal);color:#080a0c;border-color:var(--teal)}
+.btn:hover{text-decoration:none;filter:brightness(1.06)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:12px;margin:18px 0 22px}
+.kpi{padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.kpi-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.kpi-val{font-family:var(--mono);font-size:22px;font-weight:700;margin-top:4px}
+.teal{color:var(--teal)}.amber{color:var(--amber)}.rose{color:var(--rose)}.sky{color:var(--sky)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:22px}
+.card-hd{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.card-hd h2{margin:0;font-size:16px}
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);background:var(--panel2)}
+.num{text-align:right;white-space:nowrap}
+.mono{font-family:var(--mono)}
+.mkt-title{font-weight:600;color:var(--text);margin-bottom:4px}
+.mkt-meta{display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--muted)}
+.sub{font-size:11px;color:var(--muted);margin-top:3px}
+.badge{display:inline-block;padding:1px 6px;border-radius:999px;font-family:var(--mono);font-size:10px;font-weight:700}
+.b-teal{background:rgba(45,212,191,.15);color:var(--teal)}
+.b-amber{background:rgba(245,158,11,.15);color:var(--amber)}
+.b-rose{background:rgba(251,113,133,.15);color:var(--rose)}
+.cta-sm{display:inline-block;padding:6px 10px;border-radius:7px;background:rgba(45,212,191,.14);border:1px solid rgba(45,212,191,.4);color:var(--teal);font-size:12px;font-weight:600;white-space:nowrap}
+.cta-sm:hover{background:var(--teal);color:#080a0c;text-decoration:none}
+.empty{text-align:center;padding:24px;color:var(--muted)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:22px}
+.box{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.box h2{margin:0 0 8px;font-size:16px}
+.box p,.box li{color:var(--muted);font-size:13px}
+.pill-grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.pill{display:inline-flex;align-items:center;padding:6px 11px;border-radius:999px;font-size:12px;font-weight:600;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+.pill:hover{color:var(--text);border-color:var(--teal);text-decoration:none}
+.pill.active{background:rgba(45,212,191,.14);border-color:var(--teal);color:var(--teal)}
+.faq-item{padding:12px 0;border-bottom:1px solid var(--line)}
+.faq-item:last-child{border-bottom:0;padding-bottom:0}
+.faq-q{font-weight:600;color:var(--text);font-size:14px;margin:0 0 4px}
+.faq-a{color:var(--muted);font-size:13px;margin:0}
+pre{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--teal);overflow-x:auto}
+footer{padding-top:16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}`;
+
+function renderStrategyLinks(activeSlug = "") {
+  const items = [
+    `<a class="pill${activeSlug === "" ? " active" : ""}" href="/pendle-morpho-loops">Pendle × Morpho Hub</a>`,
+    ...LOOP_STRATEGIES.map(
+      (s) =>
+        `<a class="pill${s.slug === activeSlug ? " active" : ""}" href="/strategies/${escHtml(s.slug)}">${escHtml(s.name)}</a>`
+    )
+  ];
+  return `<div class="pill-grid">${items.join("\n")}</div>`;
+}
+
+export function computeStrategyRiskMath(strategy, liveRow = null) {
+  const supplyApy = liveRow && Number.isFinite(Number(liveRow.impliedApy))
+    ? Number(liveRow.impliedApy)
+    : Number(strategy.typicalSupplyApy);
+  const borrowApy = liveRow && Number.isFinite(Number(liveRow.borrowApy))
+    ? Number(liveRow.borrowApy)
+    : Number(strategy.typicalBorrowApy);
+  const maxLtv = Number(strategy.maxLtvPct) / 100;
+  const maxTheoreticalLeverage = round2(1 / Math.max(0.01, 1 - maxLtv));
+  const safeLeverage = round2(1 / Math.max(0.01, 1 - Number(strategy.safeLtvPct) / 100));
+
+  const tiers = [2, 3, 5].map((L) => {
+    const ltv = (L - 1) / L;
+    const ltvPct = round2(ltv * 100);
+    const liqBufferPct = round2(Math.max(0, (1 - ltv / maxLtv) * 100));
+    const healthFactor = round2(maxLtv / ltv);
+    const breakevenBorrowApy = round2((L / (L - 1)) * supplyApy);
+    const netApr = computeLoopNetApr(supplyApy, borrowApy, L);
+    const feasible = ltvPct < Number(strategy.maxLtvPct);
+    return {
+      leverage: L,
+      ltvPct,
+      liqBufferPct,
+      healthFactor,
+      breakevenBorrowApy,
+      netApr,
+      feasible
+    };
+  });
+
+  return {
+    source: liveRow ? "live_pendle_morpho" : "protocol_model",
+    supplyApy: round2(supplyApy),
+    borrowApy: round2(borrowApy),
+    maxTheoreticalLeverage,
+    safeLeverage,
+    tiers
+  };
+}
+
+function matchLiveLoopsForStrategy(snapshot, strategy) {
+  const allYields = Array.isArray(snapshot?.yields) ? snapshot.yields : [];
+  const liquid = filterYields(allYields, { minLiquidityUsd: 25_000 });
+  const pool = liquid.length ? liquid : allYields;
+  const matched = pool.filter((y) => {
+    const hay = `${y?.name || ""} ${y?.chain || ""} ${y?.chainLabel || ""}`;
+    const chainMatch = strategy.isSolana ? false : String(y?.chain || "").toLowerCase() === strategy.chain;
+    const assetMatch = strategy.matchRegex.test(hay);
+    return assetMatch && (chainMatch || strategy.chain === "ethereum");
+  });
+  if (matched.length > 0) {
+    return { rows: matched.slice(0, 12), matchedCount: matched.length, usedFallback: false };
+  }
+  const chainOnly = !strategy.isSolana
+    ? pool.filter((y) => String(y?.chain || "").toLowerCase() === strategy.chain)
+    : [];
+  if (chainOnly.length > 0) {
+    return { rows: chainOnly.slice(0, 10), matchedCount: 0, usedFallback: true };
+  }
+  return { rows: pool.slice(0, 10), matchedCount: 0, usedFallback: true };
+}
+
+function renderLoopStrategyPage(strategy, snapshot, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const canonicalUrl = `${cleanBase}/strategies/${strategy.slug}`;
+  const { rows, matchedCount, usedFallback } = matchLiveLoopsForStrategy(snapshot, strategy);
+  const liveAnchor = !usedFallback && rows.length ? rows[0] : null;
+  const riskMath = computeStrategyRiskMath(strategy, liveAnchor);
+  const updatedIso = snapshot?.generatedAt ? String(snapshot.generatedAt) : new Date().toISOString();
+  const bridgeUrl = strategy.isSolana
+    ? "https://route.monis.dpdns.org/bridge/base-to-solana"
+    : "https://route.monis.dpdns.org/bridge/ethereum-to-base";
+
+  const faqs = [
+    {
+      q: `What is the breakeven borrow rate for the ${strategy.name}?`,
+      a: `At leverage L, loop Net APR is L * Supply APY - (L - 1) * Borrow APY. Setting Net APR to zero gives Breakeven Borrow APY = (L / (L - 1)) * Supply APY. At 3x leverage with ${riskMath.supplyApy.toFixed(2)}% supply yield, the breakeven borrow rate is ${riskMath.tiers[1].breakevenBorrowApy.toFixed(2)}%.`
+    },
+    {
+      q: `What is the max LTV and liquidation buffer on ${strategy.protocol} (${strategy.chainLabel})?`,
+      a: `${strategy.protocol} sets Max LTV / LLTV near ${strategy.maxLtvPct.toFixed(1)}% for ${strategy.collateral}/${strategy.borrowAsset}. At 3x leverage (66.7% LTV), collateral can drop ${riskMath.tiers[1].liqBufferPct.toFixed(1)}% relative to the borrow asset before hitting liquidation (Health Factor ${riskMath.tiers[1].healthFactor.toFixed(2)}x).`
+    },
+    {
+      q: `How can I bridge collateral or compare funding carry for ${strategy.chainLabel}?`,
+      a: `Use AgentRoute to bridge collateral across 59 chains, swap Solana LSTs via MoniSwap, or benchmark looped lending APR against delta-neutral perpetual funding carry on Funding Radar.`
+    }
+  ];
+
+  const webPageLd = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: `${strategy.headline} | LoopGuard`,
+    url: canonicalUrl,
+    description: strategy.description,
+    dateModified: updatedIso,
+    isPartOf: {
+      "@type": "WebSite",
+      name: "LoopGuard",
+      url: `${cleanBase}/`
+    }
+  });
+
+  const faqLd = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: f.a
+      }
+    }))
+  });
+
+  const tierRowsHtml = riskMath.tiers
+    .map((t) => {
+      const statusBadge = t.feasible
+        ? t.ltvPct <= strategy.safeLtvPct
+          ? `<span class="badge b-teal">SAFE ZONE</span>`
+          : `<span class="badge b-amber">TIGHT BUFFER</span>`
+        : `<span class="badge b-rose">EXCEEDS MAX LTV</span>`;
+      return `<tr>
+        <td class="mono"><strong>${escHtml(t.leverage)}&times; Loop</strong> ${statusBadge}</td>
+        <td class="mono num">${escHtml(t.ltvPct.toFixed(1))}%</td>
+        <td class="mono num ${t.liqBufferPct >= 15 ? "teal" : t.liqBufferPct > 0 ? "amber" : "rose"}">${escHtml(t.liqBufferPct.toFixed(1))}%</td>
+        <td class="mono num">${escHtml(t.healthFactor.toFixed(2))}&times;</td>
+        <td class="mono num sky">${escHtml(t.breakevenBorrowApy.toFixed(2))}%</td>
+        <td class="mono num ${t.netApr >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(t.netApr))}</td>
+      </tr>`;
+    })
+    .join("\n");
+
+  const liveRowsHtml = rows.length
+    ? rows
+        .map((y) => {
+          const chainSlug = String(y?.chain || "ethereum").toLowerCase();
+          const riskLevel = String(y?.riskLevel || "WATCH");
+          const riskClass = riskLevel === "SAFE" ? "b-teal" : riskLevel === "DANGER" ? "b-rose" : "b-amber";
+          const sourceLabel = y?.borrowSource === "morpho_pt_direct" ? "Direct Morpho PT" : "Chain Benchmark";
+          return `<tr>
+            <td>
+              <div class="mkt-title">${escHtml(y?.name || "Pendle PT")}</div>
+              <div class="mkt-meta">
+                <span>${escHtml(y?.chainLabel || chainSlug)}</span>
+                <span>${escHtml(Number(y?.daysToMaturity ?? 0))}d to maturity</span>
+                <span class="badge ${riskClass}">${escHtml(riskLevel)} (${escHtml(y?.yieldScore ?? 0)})</span>
+              </div>
+            </td>
+            <td class="mono num teal">${escHtml(Number(y?.impliedApy ?? 0).toFixed(2))}%</td>
+            <td class="mono num"><div>${escHtml(Number(y?.borrowApy ?? 0).toFixed(2))}%</div><div class="sub">${escHtml(sourceLabel)}</div></td>
+            <td class="mono num ${Number(y?.loop3xNetApr ?? 0) >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(Number(y?.loop3xNetApr ?? 0)))}</td>
+            <td class="mono num ${Number(y?.loop5xNetApr ?? 0) >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(Number(y?.loop5xNetApr ?? 0)))}</td>
+            <td class="mono num">${escHtml(formatUsd(y?.liquidityUsd || 0))}</td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="6" class="empty">Live Pendle v2 and Morpho Blue feeds are refreshing. Open <a href="/">LoopGuard Live Radar</a> or query <code>GET /api/yields</code>.</td></tr>`;
+
+  const liveTableTitle = usedFallback
+    ? `Live Pendle × Morpho Benchmark Loops (Cross-Venue Reference for ${strategy.name})`
+    : `Live Matching ${strategy.name} Markets (${matchedCount} Active)`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escHtml(strategy.headline)} | LoopGuard</title>
+  <meta name="description" content="${escHtml(strategy.description)}">
+  <meta name="theme-color" content="#080a0c">
+  <link rel="canonical" href="${escHtml(canonicalUrl)}">
+  <meta property="og:title" content="${escHtml(strategy.headline)} | LoopGuard">
+  <meta property="og:description" content="${escHtml(strategy.description)}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${escHtml(canonicalUrl)}">
+  <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
+  <script type="application/ld+json">${webPageLd}</script>
+  <script type="application/ld+json">${faqLd}</script>
+  <style>${SEO_COMMON_CSS}</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="/">Loop<span>Guard</span> &middot; ${escHtml(strategy.chainLabel)}</a>
+      <nav>
+        <a href="/">Live Radar</a>
+        <a href="/pendle-morpho-loops">Pendle &times; Morpho Hub</a>
+        <a href="${escHtml(bridgeUrl)}" target="_blank" rel="noopener">AgentRoute Bridge</a>
+        <a href="https://swap.monis.dpdns.org/" target="_blank" rel="noopener">MoniSwap Solana</a>
+        <a href="https://funding.monis.dpdns.org/" target="_blank" rel="noopener">Funding Carry</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>${escHtml(strategy.headline)}</h1>
+      <p class="lead">${escHtml(strategy.description)} ${escHtml(strategy.riskNote)}</p>
+      <div class="cta-row">
+        <a class="btn primary" href="${escHtml(bridgeUrl)}" target="_blank" rel="noopener">&#127753; Bridge Collateral via AgentRoute (59 Chains)</a>
+        <a class="btn" href="https://swap.monis.dpdns.org/" target="_blank" rel="noopener">&#128737;&#65039; Swap on Solana via MoniSwap</a>
+        <a class="btn" href="https://funding.monis.dpdns.org/" target="_blank" rel="noopener">&#128202; Compare Perp Funding Carry</a>
+      </div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi"><div class="kpi-lbl">Collateral / Borrow</div><div class="kpi-val" style="font-size:16px">${escHtml(strategy.collateral)} / ${escHtml(strategy.borrowAsset)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Protocol &middot; Chain</div><div class="kpi-val sky" style="font-size:16px">${escHtml(strategy.protocol)} &middot; ${escHtml(strategy.chainLabel)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Max LTV / Safe LTV</div><div class="kpi-val amber">${escHtml(strategy.maxLtvPct.toFixed(1))}% / ${escHtml(strategy.safeLtvPct.toFixed(1))}%</div></div>
+      <div class="kpi"><div class="kpi-lbl">3&times; Est. Net APR</div><div class="kpi-val ${riskMath.tiers[1].netApr >= 0 ? "teal" : "rose"}">${escHtml(formatSignedPct(riskMath.tiers[1].netApr))}</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-hd">
+        <h2>Risk Breakdown: Max LTV, Liquidation Buffer &amp; Breakeven Borrow Rate</h2>
+        <span class="sub mono">Supply ${escHtml(riskMath.supplyApy.toFixed(2))}% &middot; Borrow ${escHtml(riskMath.borrowApy.toFixed(2))}% (${escHtml(riskMath.source === "live_pendle_morpho" ? "Live Feed" : "Protocol Benchmark")})</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Leverage Tier</th>
+              <th class="num">Effective LTV</th>
+              <th class="num">Liquidation Buffer</th>
+              <th class="num">Health Factor</th>
+              <th class="num">Breakeven Borrow APY</th>
+              <th class="num">Est. Net APR</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${tierRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid2">
+      <div class="box">
+        <h2>Exact Liquidation Buffer &amp; Breakeven Formulas</h2>
+        <ul>
+          <li><strong>Effective LTV at Leverage L:</strong> <code>LTV(L) = (L &minus; 1) / L</code> (max theoretical leverage <code>${escHtml(riskMath.maxTheoreticalLeverage.toFixed(1))}&times;</code>; safe cap <code>${escHtml(riskMath.safeLeverage.toFixed(1))}&times;</code>).</li>
+          <li><strong>Liquidation Buffer:</strong> <code>Buffer = 1 &minus; (LTV(L) / MaxLTV)</code> &mdash; percentage collateral price drop against the borrow asset before liquidation.</li>
+          <li><strong>Breakeven Borrow Rate:</strong> <code>Borrow_BE(L) = (L / (L &minus; 1)) &times; Supply APY</code> &mdash; any borrow APY above this threshold flips loop Net APR negative.</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h2>${escHtml(strategy.name)} FAQ</h2>
+        ${faqs
+          .map(
+            (f) =>
+              `<div class="faq-item"><p class="faq-q">${escHtml(f.q)}</p><p class="faq-a">${escHtml(f.a)}</p></div>`
+          )
+          .join("\n")}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-hd">
+        <h2>${escHtml(liveTableTitle)}</h2>
+        <span class="sub mono">Snapshot UTC: ${escHtml(updatedIso)}</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Live Loop Market</th>
+              <th class="num">PT Fixed APY</th>
+              <th class="num">Morpho Borrow</th>
+              <th class="num">3&times; Net APR</th>
+              <th class="num">5&times; Net APR</th>
+              <th class="num">Liquidity</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${liveRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="box" style="margin-bottom:22px">
+      <h2>Explore All 10 DeFi Yield Looping Strategies</h2>
+      <p>Compare liquidation buffers, max LTV, and live borrow kinks across Ethereum, Base, Arbitrum, and Solana:</p>
+      ${renderStrategyLinks(strategy.slug)}
+    </section>
+
+    <footer>
+      <div>LoopGuard v${escHtml(VERSION)} &middot; Read-only DeFi yield &amp; utilization risk analytics, not financial advice.</div>
+      <div>
+        <a href="/">Dashboard</a> &middot;
+        <a href="/pendle-morpho-loops">Pendle &times; Morpho</a> &middot;
+        <a href="/llms.txt">llms.txt</a> &middot;
+        <a href="/sitemap.xml">sitemap.xml</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>`;
+}
+
+function renderStrategyNotFoundPage(rawSlug, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strategy Not Found | LoopGuard</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#080a0c">
+  <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
+  <style>${SEO_COMMON_CSS}</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="/">Loop<span>Guard</span> &middot; DeFi Loop Risk</a>
+      <nav><a href="/">Live Radar</a><a href="/pendle-morpho-loops">Pendle &times; Morpho Hub</a></nav>
+    </header>
+    <section class="hero">
+      <h1>Unknown Yield Loop Strategy: <code>${escHtml(rawSlug)}</code></h1>
+      <p class="lead">That strategy slug is not tracked. Pick one of our 10 supported DeFi looping strategies below or open <a href="${escHtml(cleanBase)}/">LoopGuard</a>.</p>
+      ${renderStrategyLinks("__404__")}
+    </section>
+  </div>
+</body>
+</html>`;
 }
 
 function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
@@ -4333,57 +4938,7 @@ function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
   <meta property="og:url" content="${escHtml(canonicalUrl)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <script type="application/ld+json">${ldJson}</script>
-  <style>
-    :root{--bg:#080a0c;--panel:#0e1217;--panel2:#141a22;--line:#222c38;--text:#eeece4;--muted:#8d99a8;--teal:#2dd4bf;--amber:#f59e0b;--rose:#fb7185;--sky:#38bdf8;--mono:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;--sans:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif}
-    *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;background:radial-gradient(960px 460px at 8% -10%,rgba(45,212,191,.10),transparent 60%),var(--bg);color:var(--text);font-family:var(--sans);line-height:1.5}
-    a{color:var(--teal);text-decoration:none}
-    a:hover{text-decoration:underline}
-    .wrap{max-width:1200px;margin:0 auto;padding:24px 18px 48px}
-    header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--line)}
-    .brand{font-weight:700;font-size:18px;letter-spacing:-.01em;color:var(--text)}
-    .brand span{color:var(--teal)}
-    nav{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
-    nav a{color:var(--muted)}
-    nav a:hover{color:var(--text)}
-    .hero{margin:24px 0 20px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
-    h1{margin:0 0 10px;font-size:28px;line-height:1.2;letter-spacing:-.02em}
-    .lead{margin:0 0 16px;color:var(--muted);max-width:880px;font-size:15px}
-    .cta-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-    .btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:8px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
-    .btn.primary{background:var(--teal);color:#080a0c;border-color:var(--teal)}
-    .btn:hover{text-decoration:none;filter:brightness(1.06)}
-    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:12px;margin:18px 0 22px}
-    .kpi{padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
-    .kpi-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-    .kpi-val{font-family:var(--mono);font-size:22px;font-weight:700;margin-top:4px}
-    .teal{color:var(--teal)}.amber{color:var(--amber)}.rose{color:var(--rose)}.sky{color:var(--sky)}
-    .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:22px}
-    .card-hd{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
-    .card-hd h2{margin:0;font-size:16px}
-    .tbl-wrap{overflow-x:auto}
-    table{width:100%;border-collapse:collapse;font-size:13px}
-    th,td{padding:11px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-    th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);background:var(--panel2)}
-    .num{text-align:right;white-space:nowrap}
-    .mono{font-family:var(--mono)}
-    .mkt-title{font-weight:600;color:var(--text);margin-bottom:4px}
-    .mkt-meta{display:flex;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--muted)}
-    .sub{font-size:11px;color:var(--muted);margin-top:3px}
-    .badge{display:inline-block;padding:1px 6px;border-radius:999px;font-family:var(--mono);font-size:10px;font-weight:700}
-    .b-teal{background:rgba(45,212,191,.15);color:var(--teal)}
-    .b-amber{background:rgba(245,158,11,.15);color:var(--amber)}
-    .b-rose{background:rgba(251,113,133,.15);color:var(--rose)}
-    .cta-sm{display:inline-block;padding:6px 10px;border-radius:7px;background:rgba(45,212,191,.14);border:1px solid rgba(45,212,191,.4);color:var(--teal);font-size:12px;font-weight:600;white-space:nowrap}
-    .cta-sm:hover{background:var(--teal);color:#080a0c;text-decoration:none}
-    .empty{text-align:center;padding:24px;color:var(--muted)}
-    .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:22px}
-    .box{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
-    .box h2{margin:0 0 8px;font-size:16px}
-    .box p,.box li{color:var(--muted);font-size:13px}
-    pre{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--teal);overflow-x:auto}
-    footer{padding-top:16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}
-  </style>
+  <style>${SEO_COMMON_CSS}</style>
 </head>
 <body>
   <div class="wrap">
@@ -4465,6 +5020,12 @@ function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
       </div>
     </section>
 
+    <section class="box" style="margin-bottom:22px">
+      <h2>Browse 10 Leveraged DeFi Yield Looping Strategies</h2>
+      <p>Inspect max LTV, liquidation buffers, and breakeven borrow rates across Ethereum, Base, Arbitrum, and Solana:</p>
+      ${renderStrategyLinks("")}
+    </section>
+
     <section class="grid2">
       <div class="box">
         <h2>Embed or Launch Cross-Chain Collateral Routing</h2>
@@ -4530,6 +5091,39 @@ export async function fetch(request, env = {}, ctx = {}) {
       }
       const baseUrl = (env?.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
       const html = renderPendleMorphoSeoPage(snapshot, baseUrl);
+      return new Response(request.method === "HEAD" ? null : html, {
+        status: 200,
+        headers: HTML_HEADERS
+      });
+    }
+
+    if (path.startsWith("/strategies/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for this page.");
+      }
+      const rawSlug = path.slice("/strategies/".length);
+      let decodedSlug = rawSlug;
+      try {
+        decodedSlug = decodeURIComponent(rawSlug);
+      } catch {
+        decodedSlug = rawSlug;
+      }
+      const baseUrl = (env?.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      const strategy = !decodedSlug.includes("/") ? LOOP_STRATEGY_MAP[decodedSlug.toLowerCase()] : null;
+      if (!strategy) {
+        const html404 = renderStrategyNotFoundPage(decodedSlug, baseUrl);
+        return new Response(request.method === "HEAD" ? null : html404, {
+          status: 404,
+          headers: HTML_HEADERS
+        });
+      }
+      let snapshot = null;
+      try {
+        snapshot = await getSnapshot(env, { allowStale: true, persist: false });
+      } catch {
+        snapshot = null;
+      }
+      const html = renderLoopStrategyPage(strategy, snapshot, baseUrl);
       return new Response(request.method === "HEAD" ? null : html, {
         status: 200,
         headers: HTML_HEADERS
@@ -4743,7 +5337,7 @@ export async function fetch(request, env = {}, ctx = {}) {
       return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });
     }
     if (path === "/favicon.svg" || path === "/favicon.ico") {
-      return new Response(FAVICON_SVG, {
+      return new Response(request.method === "HEAD" ? null : FAVICON_SVG, {
         status: 200,
         headers: {
           "content-type": "image/svg+xml",
