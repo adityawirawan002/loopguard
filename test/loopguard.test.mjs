@@ -29,6 +29,9 @@ import worker, {
   formatTelegramHtml,
   scheduled,
   escHtml,
+  escapeXml,
+  renderLoopGuardRssXml,
+  renderLoopGuardJsonFeed,
   __resetSnapshotCache,
   __resetMemoryStore,
   resetX402FeePayerCache
@@ -2192,5 +2195,139 @@ describe("Root JSON-RPC MCP capture and HEAD /mcp", () => {
 
     const getMcp = await worker.fetch(new Request("https://yield.monis.dpdns.org/mcp", { method: "GET" }), env);
     assert.equal(getMcp.status, 405);
+  });
+});
+
+describe("Live RSS 2.0 (/feed.xml) and JSON Feed 1.1 (/feed.json)", () => {
+  it("serves RSS 2.0 & JSON Feed 1.1 with strict XML escaping, <=25 items, AgentRoute mention, graceful fallback, and HTML <link rel=alternate>", async () => {
+    assert.equal(
+      escapeXml(`PT & Morpho <kink> "95%" 'danger'\u0007`),
+      "PT &amp; Morpho &lt;kink&gt; &quot;95%&quot; &apos;danger&apos;"
+    );
+
+    const syntheticYields = Array.from({ length: 24 }, (_, i) => ({
+      id: `eth:0xpt${i}`,
+      name: i === 0 ? `PT-USDe <fixed> & "top" 'yield'` : `PT-Asset-${i}`,
+      chain: "ethereum",
+      chainLabel: "Ethereum",
+      impliedApy: 18.5 - i * 0.2,
+      borrowApy: 6.2,
+      borrowAsset: "USDC",
+      morphoPair: "PT-USDe/USDC",
+      loopSpread1x: 12.3,
+      loop3xNetApr: 43.1,
+      loop5xNetApr: 67.7,
+      liquidityUsd: 1_500_000,
+      daysToMaturity: 90,
+      riskLevel: "SAFE"
+    }));
+    const syntheticUtils = Array.from({ length: 10 }, (_, i) => ({
+      id: `eth:0xmorpho${i}`,
+      marketId: `0xmorpho${i}`,
+      chain: "ethereum",
+      chainLabel: "Ethereum",
+      pair: i === 0 ? "PT-sUSDe/USDC" : `Asset${i}/USDC`,
+      collateralSymbol: i === 0 ? "PT-sUSDe" : `Asset${i}`,
+      loanSymbol: "USDC",
+      utilizationPct: 95.4 - i * 0.5,
+      borrowApy: 24.5,
+      lltvPct: 91.5,
+      supplyUsd: 5_000_000,
+      liquidityUsd: 220_000,
+      riskLevel: "DANGER"
+    }));
+    const syntheticSnapshot = {
+      fetchedAt: "2026-12-25T20:00:00.000Z",
+      yields: syntheticYields,
+      utilizationRisks: syntheticUtils
+    };
+
+    const xml = renderLoopGuardRssXml(syntheticSnapshot, "https://yield.monis.dpdns.org");
+    assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+    assert.ok(xml.includes('<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">'));
+    assert.ok(
+      xml.includes('<atom:link href="https://yield.monis.dpdns.org/feed.xml" rel="self" type="application/rss+xml"/>')
+    );
+    assert.equal((xml.match(/<item>/g) || []).length, 25, "RSS feed must cap at 25 items");
+    assert.ok(xml.includes("PT-USDe &lt;fixed&gt; &amp; &quot;top&quot; &apos;yield&apos;"));
+    assert.ok(!xml.includes("<fixed>"), "Raw XML tag leaked into LoopGuard RSS");
+    assert.ok(xml.includes("MORPHO UTIL DANGER"), "Feed must include Morpho Blue utilization alerts");
+    assert.ok(xml.includes("https://yield.monis.dpdns.org/strategies/usde-pendle-morpho"));
+    assert.ok(xml.includes("https://yield.monis.dpdns.org/pendle-morpho-loops"));
+    assert.ok(xml.includes("https://route.monis.dpdns.org/"));
+
+    const feedJson = renderLoopGuardJsonFeed(syntheticSnapshot, "https://yield.monis.dpdns.org");
+    assert.equal(feedJson.version, "https://jsonfeed.org/version/1.1");
+    assert.equal(feedJson.feed_url, "https://yield.monis.dpdns.org/feed.json");
+    assert.equal(feedJson.home_page_url, "https://yield.monis.dpdns.org/");
+    assert.equal(feedJson.items.length, 25);
+    assert.ok(feedJson.items.some((it) => it.tags.includes("yield-loop")));
+    assert.ok(feedJson.items.some((it) => it.tags.includes("utilization-alert")));
+    assert.ok(feedJson.items[0].content_text.includes("https://route.monis.dpdns.org/"));
+
+    // HTTP GET, HEAD, 405, and graceful upstream outage fallback (never 500)
+    const env = { SIGNING_SECRET: TEST_SECRET };
+    const origFetch = globalThis.fetch;
+    __resetSnapshotCache();
+    globalThis.fetch = async () => {
+      throw new Error("Simulated Pendle/Morpho upstream outage");
+    };
+    try {
+      const rssRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.xml"), env);
+      assert.equal(rssRes.status, 200);
+      assert.equal(rssRes.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+      assert.equal(rssRes.headers.get("access-control-allow-origin"), "*");
+      assert.equal(rssRes.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+      const rssBody = await rssRes.text();
+      assert.equal((rssBody.match(/<item>/g) || []).length, 1, "Fallback RSS must include 1 item");
+      assert.ok(rssBody.includes("https://yield.monis.dpdns.org/pendle-morpho-loops"));
+      assert.ok(rssBody.includes("https://route.monis.dpdns.org/"));
+
+      const headRss = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.xml", { method: "HEAD" }), env);
+      assert.equal(headRss.status, 200);
+      assert.equal(headRss.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+      assert.equal(headRss.headers.get("access-control-allow-origin"), "*");
+      assert.equal(headRss.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+      assert.equal(await headRss.text(), "");
+
+      const jsonRes = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.json"), env);
+      assert.equal(jsonRes.status, 200);
+      assert.equal(jsonRes.headers.get("content-type"), "application/feed+json; charset=utf-8");
+      assert.equal(jsonRes.headers.get("access-control-allow-origin"), "*");
+      assert.equal(jsonRes.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+      const jsonBody = await jsonRes.json();
+      assert.equal(jsonBody.version, "https://jsonfeed.org/version/1.1");
+      assert.equal(jsonBody.items.length, 1);
+      assert.ok(jsonBody.items[0].content_text.includes("https://route.monis.dpdns.org/"));
+
+      const headJson = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.json", { method: "HEAD" }), env);
+      assert.equal(headJson.status, 200);
+      assert.equal(headJson.headers.get("content-type"), "application/feed+json; charset=utf-8");
+      assert.equal(headJson.headers.get("access-control-allow-origin"), "*");
+      assert.equal(headJson.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+      assert.equal(await headJson.text(), "");
+
+      const postRss = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.xml", { method: "POST" }), env);
+      assert.equal(postRss.status, 405);
+      const postJson = await worker.fetch(new Request("https://yield.monis.dpdns.org/feed.json", { method: "POST" }), env);
+      assert.equal(postJson.status, 405);
+
+      for (const route of ["/", "/pendle-morpho-loops", "/strategies/usde-pendle-morpho", "/strategies/susde-morpho-ethereum"]) {
+        const html = await (await worker.fetch(new Request(`https://yield.monis.dpdns.org${route}`), env)).text();
+        assert.ok(
+          html.includes('rel="alternate" type="application/rss+xml"') &&
+            html.includes('href="https://yield.monis.dpdns.org/feed.xml"'),
+          `${route} missing RSS alternate link`
+        );
+        assert.ok(
+          html.includes('rel="alternate" type="application/feed+json"') &&
+            html.includes('href="https://yield.monis.dpdns.org/feed.json"'),
+          `${route} missing JSON Feed alternate link`
+        );
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      __resetSnapshotCache();
+    }
   });
 });

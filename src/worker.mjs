@@ -223,6 +223,20 @@ const OG_SVG_HEADERS = {
   "cross-origin-opener-policy": "same-origin"
 };
 
+const RSS_FEED_HEADERS = {
+  "content-type": "application/rss+xml; charset=utf-8",
+  "cache-control": "public, max-age=120, s-maxage=120",
+  "access-control-allow-origin": "*",
+  "x-content-type-options": "nosniff"
+};
+
+const JSON_FEED_HEADERS = {
+  "content-type": "application/feed+json; charset=utf-8",
+  "cache-control": "public, max-age=120, s-maxage=120",
+  "access-control-allow-origin": "*",
+  "x-content-type-options": "nosniff"
+};
+
 /* ------------------------------------------------------------------ */
 /* Small utilities                                                     */
 /* ------------------------------------------------------------------ */
@@ -4703,6 +4717,8 @@ function renderLoopStrategyPage(strategy, snapshot, baseUrl = BASE_URL) {
   <meta name="twitter:title" content="${escHtml(strategy.headline)} | LoopGuard">
   <meta name="twitter:description" content="${escHtml(strategy.description)}">
   <meta name="twitter:image" content="${escHtml(ogImageUrl)}">
+  <link rel="alternate" type="application/rss+xml" title="LoopGuard Live Yield Loops &amp; Utilization RSS Feed" href="${escHtml(`${cleanBase}/feed.xml`)}">
+  <link rel="alternate" type="application/feed+json" title="LoopGuard Live Yield Loops &amp; Utilization JSON Feed" href="${escHtml(`${cleanBase}/feed.json`)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <script type="application/ld+json">${webPageLd}</script>
   <script type="application/ld+json">${faqLd}</script>
@@ -4836,6 +4852,8 @@ function renderStrategyNotFoundPage(rawSlug, baseUrl = BASE_URL) {
   <title>Strategy Not Found | LoopGuard</title>
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#080a0c">
+  <link rel="alternate" type="application/rss+xml" title="LoopGuard Live Yield Loops &amp; Utilization RSS Feed" href="${escHtml(`${cleanBase}/feed.xml`)}">
+  <link rel="alternate" type="application/feed+json" title="LoopGuard Live Yield Loops &amp; Utilization JSON Feed" href="${escHtml(`${cleanBase}/feed.json`)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <style>${SEO_COMMON_CSS}</style>
 </head>
@@ -4971,6 +4989,8 @@ function renderPendleMorphoSeoPage(snapshot, baseUrl = BASE_URL) {
   <meta name="twitter:title" content="Pendle v2 PT × Morpho Blue Leveraged Loops — Live 1x/3x/5x APR | LoopGuard">
   <meta name="twitter:description" content="Track live Pendle PT implied APY, Morpho Blue borrow costs, 1x/3x/5x leveraged loop Net APR, and >=88% utilization kink danger zones.">
   <meta name="twitter:image" content="${escHtml(`${cleanBase}/og/default.svg`)}">
+  <link rel="alternate" type="application/rss+xml" title="LoopGuard Live Yield Loops &amp; Utilization RSS Feed" href="${escHtml(`${cleanBase}/feed.xml`)}">
+  <link rel="alternate" type="application/feed+json" title="LoopGuard Live Yield Loops &amp; Utilization JSON Feed" href="${escHtml(`${cleanBase}/feed.json`)}">
   <link rel="icon" href="${INLINE_FAVICON_DATA_URI}" type="image/svg+xml">
   <script type="application/ld+json">${ldJson}</script>
   <style>${SEO_COMMON_CSS}</style>
@@ -5299,6 +5319,248 @@ export function renderOgStrategySvg(rawSlug) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Live RSS 2.0 & JSON Feed 1.1 Syndication                            */
+/* ------------------------------------------------------------------ */
+
+export function escapeXml(value) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function safeFeedIsoDate(raw) {
+  const ts = Date.parse(String(raw || ""));
+  return Number.isFinite(ts) ? new Date(ts).toISOString() : new Date().toISOString();
+}
+
+function matchStrategySlugForFeed(hay, chain = "") {
+  const lcChain = String(chain || "").toLowerCase();
+  for (const strategy of LOOP_STRATEGIES) {
+    if (strategy.isSolana) continue;
+    if (!strategy.matchRegex.test(hay)) continue;
+    if (strategy.chain === lcChain || strategy.chain === "ethereum") {
+      return strategy.slug;
+    }
+  }
+  return null;
+}
+
+function buildLoopGuardFeedItems(snapshot, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const fetchedIso = safeFeedIsoDate(snapshot?.fetchedAt || snapshot?.stats?.generatedAt);
+  const allYields = Array.isArray(snapshot?.yields) ? snapshot.yields : [];
+  const liquidYields = filterYields(allYields, { minLiquidityUsd: 25_000 });
+  const loopPool = liquidYields.length ? liquidYields : allYields;
+  const utilPool = Array.isArray(snapshot?.utilizationRisks) ? snapshot.utilizationRisks : [];
+
+  if (!loopPool.length && !utilPool.length) {
+    const hubUrl = `${cleanBase}/pendle-morpho-loops`;
+    const fallbackText =
+      "LoopGuard is actively monitoring Pendle v2 PT fixed-yield 1x/3x/5x leveraged loops and Morpho Blue lending utilization kinks (>=88% DANGER) across Ethereum, Base, and Arbitrum. Live feeds are currently refreshing; bridge collateral across chains via AgentRoute (https://route.monis.dpdns.org/).";
+    return [
+      {
+        id: `loopguard:status:${fetchedIso.slice(0, 16)}`,
+        url: hubUrl,
+        externalUrl: "https://route.monis.dpdns.org/",
+        title: "LoopGuard Live Pendle v2 PT × Morpho Blue Radar — Refreshing Yield Loops & Utilization Alerts",
+        summary: fallbackText,
+        contentText: fallbackText,
+        contentHtml: `<p>${escHtml(fallbackText)}</p><p><a href="${escHtml(hubUrl)}">Open Pendle × Morpho Loop Hub</a> &middot; <a href="https://route.monis.dpdns.org/">Bridge Collateral on AgentRoute</a></p>`,
+        publishedIso: fetchedIso,
+        tags: ["pendle", "morpho", "defi-yield", "status"]
+      }
+    ];
+  }
+
+  // Reserve up to 8 slots for live Morpho Blue utilization alerts, fill remaining up to 25 with top PT loops.
+  const maxTotal = 25;
+  const reservedAlerts = Math.min(utilPool.length, 8);
+  const selectedLoops = loopPool.slice(0, maxTotal - reservedAlerts);
+  const selectedAlerts = utilPool.slice(0, maxTotal - selectedLoops.length);
+
+  const items = [];
+
+  for (let i = 0; i < selectedLoops.length; i++) {
+    const row = selectedLoops[i];
+    const hay = `${row?.name || ""} ${row?.chain || ""} ${row?.chainLabel || ""} ${row?.morphoPair || ""}`;
+    const strategySlug = matchStrategySlugForFeed(hay, row?.chain);
+    const itemUrl = strategySlug
+      ? `${cleanBase}/strategies/${strategySlug}`
+      : `${cleanBase}/pendle-morpho-loops`;
+    const chainLabel = String(row?.chainLabel || row?.chain || "Ethereum");
+    const name = String(row?.name || `Pendle PT #${i + 1}`);
+    const riskLevel = String(row?.riskLevel || "SAFE");
+    const impliedApy = Number(row?.impliedApy ?? 0);
+    const borrowApy = Number(row?.borrowApy ?? 0);
+    const loop3x = Number(row?.loop3xNetApr ?? 0);
+    const loop5x = Number(row?.loop5xNetApr ?? 0);
+    const spread1x = Number(row?.loopSpread1x ?? 0);
+    const liq = formatUsd(Number(row?.liquidityUsd ?? 0));
+    const days = Number.isFinite(Number(row?.daysToMaturity)) ? `${Math.round(Number(row.daysToMaturity))}d` : "n/a";
+    const morphoPair = String(row?.morphoPair || `Morpho ${row?.borrowAsset || "USDC"}`);
+    const routeUrl = `https://route.monis.dpdns.org/?src=loopguard-feed&chain=${encodeURIComponent(String(row?.chain || "ethereum"))}`;
+
+    const title = `[LOOP ${riskLevel}] ${name} (${chainLabel}) — PT ${impliedApy.toFixed(2)}% | 3x ${loop3x.toFixed(2)}% / 5x ${loop5x.toFixed(2)}% Net APR`;
+    const summary = `Pendle v2 PT × Morpho Blue loop on ${chainLabel}: PT Fixed ${impliedApy.toFixed(2)}% vs ${morphoPair} borrow ${borrowApy.toFixed(2)}% (1x spread ${spread1x.toFixed(2)}%, 3x Net APR ${loop3x.toFixed(2)}%, 5x Net APR ${loop5x.toFixed(2)}%, liquidity ${liq}, maturity ${days}, risk ${riskLevel}). Bridge collateral via AgentRoute: https://route.monis.dpdns.org/ (${routeUrl}).`;
+    const contentHtml = `<p><strong>${escHtml(name)} (${escHtml(chainLabel)})</strong> — Risk: <strong>${escHtml(riskLevel)}</strong></p><p>PT Fixed APY: ${escHtml(impliedApy.toFixed(2))}% &middot; Borrow (${escHtml(morphoPair)}): ${escHtml(borrowApy.toFixed(2))}% &middot; 1x Spread: ${escHtml(spread1x.toFixed(2))}% &middot; 3x Net APR: ${escHtml(loop3x.toFixed(2))}% &middot; 5x Net APR: ${escHtml(loop5x.toFixed(2))}% &middot; Liquidity: ${escHtml(liq)} &middot; Maturity: ${escHtml(days)}.</p><p><a href="${escHtml(itemUrl)}">Analyze Loop on LoopGuard</a> &middot; <a href="${escHtml(routeUrl)}">Bridge Collateral via AgentRoute</a></p>`;
+
+    const tags = Array.from(
+      new Set(
+        [
+          "pendle",
+          "morpho",
+          "yield-loop",
+          String(row?.chain || "ethereum").toLowerCase(),
+          riskLevel.toLowerCase(),
+          strategySlug
+        ].filter(Boolean)
+      )
+    );
+
+    const rawId = String(row?.id || `${row?.chain || "eth"}:${row?.address || i}`);
+    items.push({
+      id: `loopguard:loop:${rawId}`,
+      url: itemUrl,
+      externalUrl: routeUrl,
+      title,
+      summary,
+      contentText: summary,
+      contentHtml,
+      publishedIso: fetchedIso,
+      tags
+    });
+  }
+
+  for (let i = 0; i < selectedAlerts.length; i++) {
+    const m = selectedAlerts[i];
+    const hay = `${m?.pair || ""} ${m?.collateralSymbol || ""} ${m?.loanSymbol || ""} ${m?.chainLabel || ""}`;
+    const strategySlug = matchStrategySlugForFeed(hay, m?.chain);
+    const itemUrl = strategySlug
+      ? `${cleanBase}/strategies/${strategySlug}`
+      : `${cleanBase}/pendle-morpho-loops`;
+    const chainLabel = String(m?.chainLabel || m?.chain || "Ethereum");
+    const pair = String(m?.pair || `${m?.collateralSymbol || "Collateral"}/${m?.loanSymbol || "Loan"}`);
+    const riskLevel = String(m?.riskLevel || "WATCH");
+    const utilPct = Number(m?.utilizationPct ?? 0);
+    const borrowApy = Number(m?.borrowApy ?? 0);
+    const lltvPct = Number(m?.lltvPct ?? 0);
+    const supply = formatUsd(Number(m?.supplyUsd ?? 0));
+    const availLiq = formatUsd(Number(m?.liquidityUsd ?? 0));
+    const routeUrl = `https://route.monis.dpdns.org/?src=loopguard-util-feed&chain=${encodeURIComponent(String(m?.chain || "ethereum"))}`;
+
+    const title = `[MORPHO UTIL ${riskLevel} ${utilPct.toFixed(1)}%] ${pair} (${chainLabel}) — Borrow ${borrowApy.toFixed(2)}% APY`;
+    const summary = `Morpho Blue utilization alert on ${chainLabel} for ${pair}: utilization ${utilPct.toFixed(1)}%, borrow ${borrowApy.toFixed(2)}% APY, LLTV ${lltvPct.toFixed(1)}%, supply ${supply}, available liquidity ${availLiq} (${riskLevel}). Rebalance or bridge collateral via AgentRoute: https://route.monis.dpdns.org/ (${routeUrl}).`;
+    const contentHtml = `<p><strong>Morpho Blue Utilization ${escHtml(riskLevel)}</strong>: ${escHtml(pair)} (${escHtml(chainLabel)})</p><p>Utilization: ${escHtml(utilPct.toFixed(1))}% &middot; Borrow APY: ${escHtml(borrowApy.toFixed(2))}% &middot; LLTV: ${escHtml(lltvPct.toFixed(1))}% &middot; Supply: ${escHtml(supply)} &middot; Available Liquidity: ${escHtml(availLiq)}.</p><p><a href="${escHtml(itemUrl)}">Inspect Risk on LoopGuard</a> &middot; <a href="${escHtml(routeUrl)}">Bridge Collateral via AgentRoute</a></p>`;
+
+    const tags = Array.from(
+      new Set(
+        [
+          "morpho",
+          "utilization-alert",
+          String(m?.chain || "ethereum").toLowerCase(),
+          riskLevel.toLowerCase(),
+          strategySlug
+        ].filter(Boolean)
+      )
+    );
+
+    const rawId = String(m?.id || `${m?.chain || "eth"}:${m?.marketId || i}`);
+    items.push({
+      id: `loopguard:util:${rawId}`,
+      url: itemUrl,
+      externalUrl: routeUrl,
+      title,
+      summary,
+      contentText: summary,
+      contentHtml,
+      publishedIso: fetchedIso,
+      tags
+    });
+  }
+
+  return items.slice(0, maxTotal);
+}
+
+export function renderLoopGuardRssXml(snapshot, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const feedUrl = `${cleanBase}/feed.xml`;
+  const fetchedIso = safeFeedIsoDate(snapshot?.fetchedAt || snapshot?.stats?.generatedAt);
+  const buildRfc2822 = new Date(fetchedIso).toUTCString();
+  const items = buildLoopGuardFeedItems(snapshot, cleanBase);
+
+  const itemsXml = items
+    .map((item) => {
+      const pubRfc2822 = new Date(safeFeedIsoDate(item.publishedIso)).toUTCString();
+      const cats = item.tags
+        .map((t) => `      <category>${escapeXml(t)}</category>`)
+        .join("\n");
+      return [
+        "    <item>",
+        `      <title>${escapeXml(item.title)}</title>`,
+        `      <link>${escapeXml(item.url)}</link>`,
+        `      <guid isPermaLink="false">${escapeXml(item.id)}</guid>`,
+        `      <pubDate>${escapeXml(pubRfc2822)}</pubDate>`,
+        `      <description>${escapeXml(item.summary)}</description>`,
+        cats,
+        "    </item>"
+      ]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n");
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
+    "  <channel>",
+    "    <title>LoopGuard — Live Pendle v2 PT × Morpho Blue Yield Loops &amp; Utilization Alerts</title>",
+    `    <link>${escapeXml(`${cleanBase}/`)}</link>`,
+    `    <atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml"/>`,
+    "    <description>Live Pendle v2 PT fixed-yield 1x/3x/5x leveraged loops and Morpho Blue utilization kink alerts across Ethereum, Base, and Arbitrum, with cross-chain collateral bridging via AgentRoute (https://route.monis.dpdns.org/).</description>",
+    "    <language>en-us</language>",
+    `    <lastBuildDate>${escapeXml(buildRfc2822)}</lastBuildDate>`,
+    "    <ttl>2</ttl>",
+    itemsXml,
+    "  </channel>",
+    "</rss>",
+    ""
+  ].join("\n");
+}
+
+export function renderLoopGuardJsonFeed(snapshot, baseUrl = BASE_URL) {
+  const cleanBase = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const items = buildLoopGuardFeedItems(snapshot, cleanBase);
+
+  return {
+    version: "https://jsonfeed.org/version/1.1",
+    title: "LoopGuard — Live Pendle v2 PT × Morpho Blue Yield Loops & Utilization Alerts",
+    home_page_url: `${cleanBase}/`,
+    feed_url: `${cleanBase}/feed.json`,
+    description:
+      "Live Pendle v2 PT fixed-yield 1x/3x/5x leveraged loops and Morpho Blue utilization kink alerts across Ethereum, Base, and Arbitrum, with cross-chain collateral bridging via AgentRoute (https://route.monis.dpdns.org/).",
+    icon: `${cleanBase}/favicon.svg`,
+    favicon: `${cleanBase}/favicon.svg`,
+    language: "en-US",
+    authors: [{ name: "LoopGuard", url: `${cleanBase}/` }],
+    items: items.map((item) => ({
+      id: item.id,
+      url: item.url,
+      ...(item.externalUrl ? { external_url: item.externalUrl } : {}),
+      title: item.title,
+      summary: item.summary,
+      content_text: item.contentText,
+      content_html: item.contentHtml,
+      date_published: item.publishedIso,
+      tags: item.tags
+    }))
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Worker Fetch Router                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -5398,6 +5660,46 @@ export async function fetch(request, env = {}, ctx = {}) {
       return new Response(request.method === "HEAD" ? null : renderOgStrategySvg(rawSlug), {
         status: 200,
         headers: OG_SVG_HEADERS
+      });
+    }
+
+    if (path === "/feed.xml") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the RSS feed.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: RSS_FEED_HEADERS });
+      }
+      let snapshot = null;
+      try {
+        snapshot = await getSnapshot(env, { allowStale: true, persist: false });
+      } catch {
+        snapshot = null;
+      }
+      const baseUrl = (env?.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      return new Response(renderLoopGuardRssXml(snapshot, baseUrl), {
+        status: 200,
+        headers: RSS_FEED_HEADERS
+      });
+    }
+
+    if (path === "/feed.json") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the JSON feed.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: JSON_FEED_HEADERS });
+      }
+      let snapshot = null;
+      try {
+        snapshot = await getSnapshot(env, { allowStale: true, persist: false });
+      } catch {
+        snapshot = null;
+      }
+      const baseUrl = (env?.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      return new Response(JSON.stringify(renderLoopGuardJsonFeed(snapshot, baseUrl), null, 2), {
+        status: 200,
+        headers: JSON_FEED_HEADERS
       });
     }
 
