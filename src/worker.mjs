@@ -5727,6 +5727,15 @@ export async function fetch(request, env = {}, ctx = {}) {
     }
 
     if (path === "/api/health" || path === "/health") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET or HEAD for health.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8", ...CORS }
+        });
+      }
       const kvBound = isKvBound(env);
       return jsonResponse({
         ok: true,
@@ -5830,8 +5839,29 @@ export async function fetch(request, env = {}, ctx = {}) {
           headers: { ...CORS, "content-type": "application/json; charset=utf-8" }
         });
       }
+      if (request.method === "GET") {
+        const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+        return jsonResponse(
+          {
+            ok: true,
+            protocol: "mcp-jsonrpc-2.0",
+            protocolVersion: "2025-03-26",
+            transport: "streamable-http",
+            endpoint: `${baseUrl}/mcp`,
+            method: "POST",
+            discovery: `${baseUrl}/.well-known/mcp.json`,
+            serverInfo: { name: SERVICE, version: VERSION },
+            auth: "none",
+            toolsCount: MCP_TOOLS.length,
+            tools: MCP_TOOLS.map((t) => t.name),
+            usage: `Send JSON-RPC 2.0 POST requests to ${baseUrl}/mcp (initialize, tools/list, tools/call).`
+          },
+          200,
+          { "cache-control": "public, max-age=300" }
+        );
+      }
       if (request.method !== "POST") {
-        return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC.");
+        return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC or GET for discovery.");
       }
       return handleMcp(request, env);
     }
@@ -5875,6 +5905,15 @@ export async function fetch(request, env = {}, ctx = {}) {
       });
     }
     if (path === "/.well-known/glama.json") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for Glama metadata.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600", ...CORS }
+        });
+      }
       return jsonResponse({ $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: ["adityawirawan002"] }, 200, { "cache-control": "public, max-age=3600" });
     }
     if (path === "/.well-known/agent-card.json" || path === "/.well-known/agent.json") {

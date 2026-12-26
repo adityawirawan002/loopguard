@@ -2149,7 +2149,7 @@ describe("LoopGuard LIVE read-only smoke test (Pendle v2 + Morpho Blue)", () => 
 });
 
 describe("Root JSON-RPC MCP capture and HEAD /mcp", () => {
-  it("routes POST / JSON-RPC initialize + tools/list to MCP and returns 200 on HEAD /mcp while non-JSON POST / and GET /mcp stay 405", async () => {
+  it("routes POST / JSON-RPC initialize + tools/list to MCP, returns 200 on GET/HEAD /mcp, /health, and /.well-known/glama.json, while non-JSON POST / and PUT /mcp stay 405", async () => {
     const env = { SIGNING_SECRET: TEST_SECRET };
     const initRes = await worker.fetch(
       new Request("https://yield.monis.dpdns.org/", {
@@ -2194,7 +2194,43 @@ describe("Root JSON-RPC MCP capture and HEAD /mcp", () => {
     assert.equal(await headMcp.text(), "");
 
     const getMcp = await worker.fetch(new Request("https://yield.monis.dpdns.org/mcp", { method: "GET" }), env);
-    assert.equal(getMcp.status, 405);
+    assert.equal(getMcp.status, 200);
+    assert.equal(getMcp.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(getMcp.headers.get("access-control-allow-origin"), "*");
+    const mcpMeta = await getMcp.json();
+    assert.equal(mcpMeta.ok, true);
+    assert.equal(mcpMeta.protocol, "mcp-jsonrpc-2.0");
+    assert.equal(mcpMeta.endpoint, "https://yield.monis.dpdns.org/mcp");
+    assert.equal(mcpMeta.method, "POST");
+    assert.equal(mcpMeta.serverInfo?.name, "loopguard");
+    assert.equal(mcpMeta.toolsCount, 3);
+    assert.equal(mcpMeta.tools?.length, 3);
+
+    const putMcp = await worker.fetch(new Request("https://yield.monis.dpdns.org/mcp", { method: "PUT" }), env);
+    assert.equal(putMcp.status, 405);
+
+    const getHealth = await worker.fetch(new Request("https://yield.monis.dpdns.org/health"), env);
+    assert.equal(getHealth.status, 200);
+    assert.equal(getHealth.headers.get("access-control-allow-origin"), "*");
+    const healthBody = await getHealth.json();
+    assert.equal(healthBody.ok, true);
+    assert.equal(healthBody.service, "loopguard");
+
+    const headHealth = await worker.fetch(new Request("https://yield.monis.dpdns.org/health", { method: "HEAD" }), env);
+    assert.equal(headHealth.status, 200);
+    assert.equal(headHealth.headers.get("access-control-allow-origin"), "*");
+    assert.equal(await headHealth.text(), "");
+
+    const getGlama = await worker.fetch(new Request("https://yield.monis.dpdns.org/.well-known/glama.json"), env);
+    assert.equal(getGlama.status, 200);
+    assert.equal(getGlama.headers.get("access-control-allow-origin"), "*");
+    const glamaBody = await getGlama.json();
+    assert.deepEqual(glamaBody.maintainers, ["adityawirawan002"]);
+
+    const headGlama = await worker.fetch(new Request("https://yield.monis.dpdns.org/.well-known/glama.json", { method: "HEAD" }), env);
+    assert.equal(headGlama.status, 200);
+    assert.equal(headGlama.headers.get("access-control-allow-origin"), "*");
+    assert.equal(await headGlama.text(), "");
   });
 });
 
