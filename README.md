@@ -1,4 +1,6 @@
 # LoopGuard
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-adityawirawan002-loopguard-80c7e057/badge.svg)](https://www.tensorblock.co/mcp/servers/github-adityawirawan002-loopguard-80c7e057)
+
 
 > **Agent Discovery:** Official MCP Registry [`org.dpdns.monis/loopguard`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Floopguard/versions/latest) · `npx -y loopguard-mcp` · [A2A 0.3.0 Agent Card](https://yield.monis.dpdns.org/.well-known/agent-card.json) · [Glama Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/loopguard) · [x402 Manifest](https://yield.monis.dpdns.org/.well-known/x402) · [AgentRoute](https://route.monis.dpdns.org/)
 
