@@ -2366,4 +2366,37 @@ describe("Live RSS 2.0 (/feed.xml) and JSON Feed 1.1 (/feed.json)", () => {
       __resetSnapshotCache();
     }
   });
+
+  it("Wave 43B: adds simulatorUrl and bridgeUrl to get_pendle_pt_yields and get_lending_utilization_risks MCP tools", async () => {
+    const mockFetch = installMockFetch();
+    __resetSnapshotCache();
+    const env = { SIGNING_SECRET: TEST_SECRET, LOOPGUARD_KV: createMockKv() };
+    try {
+      const callMcp = async (id, name, args) => {
+        const res = await worker.fetch(
+          new Request("https://yield.monis.dpdns.org/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })
+          }),
+          env
+        );
+        assert.equal(res.status, 200);
+        return (await res.json()).result.structuredContent;
+      };
+
+      const pt = await callMcp(431, "get_pendle_pt_yields", { chain: "ethereum", limit: 5 });
+      assert.equal(pt.tier, "free");
+      assert.equal(pt.simulatorUrl, "https://yield.monis.dpdns.org/");
+      assert.equal(pt.bridgeUrl, "https://route.monis.dpdns.org/");
+
+      const util = await callMcp(432, "get_lending_utilization_risks", { minUtilization: 88 });
+      assert.equal(util.tier, "free");
+      assert.equal(util.simulatorUrl, "https://yield.monis.dpdns.org/");
+      assert.equal(util.bridgeUrl, "https://route.monis.dpdns.org/");
+    } finally {
+      mockFetch.restore();
+      __resetSnapshotCache();
+    }
+  });
 });

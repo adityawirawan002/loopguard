@@ -3892,7 +3892,9 @@ async function mcpHandle(message, request, env) {
           chainsLive: snapshot.chainsLive,
           count: yields.length,
           stats: snapshot.stats,
-          yields
+          yields,
+          simulatorUrl: "https://yield.monis.dpdns.org/",
+          bridgeUrl: "https://route.monis.dpdns.org/"
         })
       );
     }
@@ -3928,7 +3930,9 @@ async function mcpHandle(message, request, env) {
             dangerPct: UTILIZATION_DANGER_PCT
           },
           count: markets.length,
-          markets
+          markets,
+          simulatorUrl: "https://yield.monis.dpdns.org/",
+          bridgeUrl: "https://route.monis.dpdns.org/"
         })
       );
     }
